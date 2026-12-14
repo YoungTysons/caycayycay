@@ -1,26 +1,30 @@
 import { useState, useRef, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion as Motion } from 'framer-motion'
 import { API_BASE } from '../../config'
+import { useCart } from '../../context/CartContext'
 import { formatVND, getImageUrl } from '../../utils/format'
+import { showToast } from '../Toast/Toast'
 import Icon from '../Icon/Icon'
 
 const QUICK_CHIPS = [
   'Tìm cây để bàn ít nắng',
-  'Cách chăm Monstera',
+  'Kiểm tra thông tin của tôi',
+  'Đặt cây giúp mình',
   'Kiểm tra đơn hàng',
-  'Gợi ý chậu gốm hợp cây',
 ]
 
 const createWelcomeMessage = () => ({
   id: 1,
-  text: 'Xin chào! Mình là trợ lý Aether AI. Bạn đang tìm cây cho không gian nào hay cần xem hướng dẫn chăm sóc cây?',
+  text: 'Xin chào! Mình là trợ lý Aether AI. Bạn cần tư vấn cây, kiểm tra thông tin địa chỉ, hay muốn mình tự lên đơn hàng giúp bạn?',
   sender: 'bot',
   time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
 })
 
 const Chatbot = () => {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { cartItems } = useCart()
   const [isOpen, setIsOpen] = useState(false)
   const [messages, setMessages] = useState([createWelcomeMessage()])
   const [inputValue, setInputValue] = useState('')
@@ -72,20 +76,42 @@ const Chatbot = () => {
         parts: [{ text: msg.text }],
       }))
 
+      const compactCart = Array.isArray(cartItems)
+        ? cartItems.map((item) => ({ id: item.id, quantity: item.quantity }))
+        : []
+
+      const token = sessionStorage.getItem('token')
+      const headers = { 'Content-Type': 'application/json' }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
+
       const res = await fetch(`${API_BASE}/chatbot/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: userText, history }),
+        headers,
+        body: JSON.stringify({ message: userText, history, cartItems: compactCart }),
       })
 
       const data = await res.json()
 
+      if (!res.ok) {
+        throw new Error(data.error || data.message || 'Chatbot tạm thời không phản hồi')
+      }
+
+      if (data.createdOrder) {
+        showToast({
+          type: 'success',
+          title: `Đã tạo đơn #${data.createdOrder.orderId}`,
+          message: 'Trợ lý Aether AI đã lên đơn hàng thành công cho bạn!',
+        })
+      }
+
       const botResponse = {
         id: Date.now() + 1,
-        text:
-          data.text ||
-          `Lỗi: ${data.error || 'Trục trặc hệ thống'} (${data.detail || 'Không có chi tiết'})`,
+        text: data.text || 'Mình đã xử lý yêu cầu của bạn.',
         products: Array.isArray(data.products) ? data.products : [],
+        createdOrder: data.createdOrder || null,
+        requiresLogin: Boolean(data.requiresLogin),
         sender: 'bot',
         time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       }
@@ -96,7 +122,7 @@ const Chatbot = () => {
         ...prev,
         {
           id: Date.now() + 1,
-          text: 'Xin lỗi, kết nối tạm thời gián đoạn. Bạn vui lòng thử lại sau ít phút nhé.',
+          text: error.message || 'Xin lỗi, kết nối tạm thời gián đoạn. Bạn vui lòng thử lại sau ít phút nhé.',
           sender: 'bot',
           time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
         },
@@ -208,6 +234,70 @@ const Chatbot = () => {
                     <p className="font-body text-body-md text-on-surface whitespace-pre-line">
                       {msg.text}
                     </p>
+                    {msg.requiresLogin && (
+                      <div className="mt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsOpen(false)
+                            navigate('/login', { state: { from: `${location.pathname}${location.search}` } })
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-on-primary hover:bg-secondary transition-colors font-label text-label-md"
+                        >
+                          <Icon name="login" className="text-[16px]" />
+                          <span>Đăng nhập ngay</span>
+                        </button>
+                      </div>
+                    )}
+                    {msg.createdOrder && (
+                      <div className="mt-2.5 p-3 rounded-lg bg-primary-container/25 border border-primary/30 flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-title text-label-lg text-primary font-semibold">
+                            Đơn hàng #{msg.createdOrder.orderId}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-primary text-on-primary text-[11px] font-medium">
+                            {msg.createdOrder.status}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-on-surface-variant flex flex-col gap-0.5">
+                          <span>
+                            Người nhận: <strong className="text-on-surface">{msg.createdOrder.recipientName}</strong> ({msg.createdOrder.recipientPhone})
+                          </span>
+                          <span>Địa chỉ: {msg.createdOrder.shippingAddress}</span>
+                          <span>
+                            Thanh toán: {msg.createdOrder.paymentMethod} • Tổng:{' '}
+                            <strong className="text-primary font-mono">{formatVND(msg.createdOrder.totalAmount)}</strong>
+                          </span>
+                          {msg.createdOrder.estimatedDeliveryDate && (
+                            <span>Dự kiến giao: {msg.createdOrder.estimatedDeliveryDate}</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-2 mt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsOpen(false)
+                              navigate('/my-orders')
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary transition-colors font-label text-label-sm"
+                          >
+                            <Icon name="receipt_long" className="text-[15px]" />
+                            <span>Xem đơn hàng</span>
+                          </button>
+                          {msg.createdOrder.checkoutUrl && (
+                            <a
+                              href={msg.createdOrder.checkoutUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-tertiary text-on-tertiary hover:bg-primary transition-colors font-label text-label-sm"
+                            >
+                              <Icon name="qr_code_2" className="text-[15px]" />
+                              <span>Thanh toán ngay</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     {msg.products && msg.products.length > 0 && (
                       <div className="mt-2.5 flex flex-col gap-2">
                         {msg.products.map((p) => (
@@ -267,8 +357,9 @@ const Chatbot = () => {
           >
             <input
               type="text"
-              aria-label="Nhập câu hỏi về cây cảnh hoặc mã SKU"
-              placeholder="Nhập câu hỏi về cây cảnh..."
+              maxLength={1000}
+              aria-label="Nhập câu hỏi về cây cảnh hoặc yêu cầu lên đơn"
+              placeholder="Hỏi về cây hoặc nhắn đặt hàng..."
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               className="flex-1 bg-surface-container-low border border-outline-variant rounded-full px-3.5 py-2 text-body-md text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:ring-0"

@@ -1,0 +1,480 @@
+const { getPool, query } = require('../db')
+const { sendOrderConfirmationEmail } = require('./emailService')
+const { logAudit } = require('./auditLogger')
+const { PayOS } = require('@payos/node')
+
+const DEFAULT_SHIPPING_FEE = 15000
+
+let payosClient = null
+try {
+  if (process.env.PAYOS_CLIENT_ID && process.env.PAYOS_API_KEY && process.env.PAYOS_CHECKSUM_KEY) {
+    payosClient = new PayOS({
+      clientId: process.env.PAYOS_CLIENT_ID,
+      apiKey: process.env.PAYOS_API_KEY,
+      checksumKey: process.env.PAYOS_CHECKSUM_KEY,
+    })
+  }
+} catch (err) {
+  console.error('⚠️ [OrderService] PayOS init error:', err.message)
+}
+
+function normalizePhone(rawPhone) {
+  const cleaned = String(rawPhone || '').replace(/[\s.-]/g, '')
+  if (cleaned.startsWith('+84')) {
+    return '0' + cleaned.slice(3)
+  }
+  return cleaned
+}
+
+function isValidVietnamesePhone(phone) {
+  return /^0[35789]\d{8}$/.test(normalizePhone(phone))
+}
+
+function isValidShippingAddress(address) {
+  return typeof address === 'string' && address.trim().length >= 8
+}
+
+/**
+ * Lấy thông tin khách hàng và danh sách địa chỉ giao hàng đã lưu.
+ */
+async function getCustomerOrderProfile(userId) {
+  const userRes = await query(
+    `SELECT id, email, ho_ten, so_dien_thoai, dia_chi, dang_hoat_dong
+     FROM NguoiDung
+     WHERE id = @userId`,
+    { userId }
+  )
+
+  if (!userRes.recordset.length) {
+    return null
+  }
+
+  const user = userRes.recordset[0]
+  const addrRes = await query(
+    `SELECT id, ho_ten, so_dien_thoai, dia_chi, is_default
+     FROM DiaChiNguoiDung
+     WHERE user_id = @userId
+     ORDER BY is_default DESC, id DESC`,
+    { userId }
+  )
+
+  const addresses = addrRes.recordset || []
+  const primaryAddr = addresses[0] || null
+
+  const hoTen = String(primaryAddr?.ho_ten || user.ho_ten || '').trim()
+  const soDienThoai = String(primaryAddr?.so_dien_thoai || user.so_dien_thoai || '').trim()
+  const diaChi = String(primaryAddr?.dia_chi || user.dia_chi || '').trim()
+
+  const missingFields = []
+  if (!hoTen) missingFields.push('họ tên người nhận')
+  if (!soDienThoai || !isValidVietnamesePhone(soDienThoai)) missingFields.push('số điện thoại')
+  if (!diaChi || !isValidShippingAddress(diaChi)) missingFields.push('địa chỉ giao hàng')
+
+  return {
+    user: {
+      id: user.id,
+      ho_ten: user.ho_ten,
+      so_dien_thoai: user.so_dien_thoai || '',
+      dia_chi: user.dia_chi || '',
+      dang_hoat_dong: Boolean(user.dang_hoat_dong),
+    },
+    addresses,
+    resolved: {
+      hoTen,
+      soDienThoai: normalizePhone(soDienThoai),
+      diaChi,
+    },
+    hasAddress: isValidShippingAddress(diaChi),
+    hasPhone: isValidVietnamesePhone(soDienThoai),
+    isComplete: missingFields.length === 0,
+    missingFields,
+  }
+}
+
+/**
+ * Lưu địa chỉ giao hàng mới vào sổ địa chỉ (và cập nhật NguoiDung nếu đang trống).
+ */
+async function saveCustomerAddress(userId, { ho_ten, so_dien_thoai, dia_chi }) {
+  const profile = await getCustomerOrderProfile(userId)
+  if (!profile) {
+    return { success: false, message: 'Không tìm thấy tài khoản khách hàng!' }
+  }
+
+  const cleanName = String(ho_ten || profile.resolved.hoTen || '').trim()
+  const cleanPhone = normalizePhone(so_dien_thoai || profile.resolved.soDienThoai)
+  const cleanAddr = String(dia_chi || '').trim()
+
+  if (!cleanName || cleanName.length < 2) {
+    return { success: false, message: 'Vui lòng cung cấp họ tên người nhận hợp lệ.' }
+  }
+  if (!isValidVietnamesePhone(cleanPhone)) {
+    return { success: false, message: 'Số điện thoại chưa đúng định dạng Việt Nam (10 số, bắt đầu bằng 03/05/07/08/09).' }
+  }
+  if (!isValidShippingAddress(cleanAddr)) {
+    return { success: false, message: 'Địa chỉ giao hàng quá ngắn, vui lòng ghi rõ số nhà/đường, phường/xã, quận/huyện, tỉnh/thành phố.' }
+  }
+
+  const isFirstAddress = profile.addresses.length === 0
+  const duplicate = profile.addresses.find(
+    (a) =>
+      String(a.dia_chi || '').trim().toLowerCase() === cleanAddr.toLowerCase() &&
+      normalizePhone(a.so_dien_thoai) === cleanPhone
+  )
+
+  let addressId = duplicate?.id || null
+  if (!duplicate) {
+    const insertRes = await query(
+      `INSERT INTO DiaChiNguoiDung (user_id, ho_ten, so_dien_thoai, dia_chi, is_default)
+       VALUES (@userId, @hoTen, @phone, @addr, @isDefault)`,
+      {
+        userId,
+        hoTen: cleanName,
+        phone: cleanPhone,
+        addr: cleanAddr,
+        isDefault: isFirstAddress ? 1 : 0,
+      }
+    )
+    addressId = insertRes.insertId
+  }
+
+  if (!profile.user.so_dien_thoai || !profile.user.dia_chi) {
+    await query(
+      `UPDATE NguoiDung
+       SET so_dien_thoai = COALESCE(NULLIF(so_dien_thoai, ''), @phone),
+           dia_chi = COALESCE(NULLIF(dia_chi, ''), @addr)
+       WHERE id = @userId`,
+      { phone: cleanPhone, addr: cleanAddr, userId }
+    )
+  }
+
+  return {
+    success: true,
+    address: {
+      id: addressId,
+      ho_ten: cleanName,
+      so_dien_thoai: cleanPhone,
+      dia_chi: cleanAddr,
+      is_default: isFirstAddress ? 1 : duplicate?.is_default || 0,
+    },
+  }
+}
+
+/**
+ * Lấy tối đa 5 đơn hàng gần nhất của khách hàng.
+ */
+async function getCustomerRecentOrders(userId, limit = 5) {
+  const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 10)
+  const result = await query(
+    `SELECT d.id, d.tong_tien_hang, d.dia_chi_giao_hang, d.phuong_thuc_thanh_toan,
+            d.trang_thai_don_hang, d.ngay_dat,
+            (
+              SELECT GROUP_CONCAT(CONCAT(s.ten_san_pham, ' x', c.so_luong) SEPARATOR ', ')
+              FROM ChiTietDonHang c
+              INNER JOIN SanPham s ON c.id_san_pham = s.id
+              WHERE c.id_don_hang = d.id
+            ) AS san_pham
+     FROM DonHang d
+     WHERE d.id_nguoi_dung = @userId
+     ORDER BY d.ngay_dat DESC
+     LIMIT ${safeLimit}`,
+    { userId }
+  )
+  return result.recordset || []
+}
+
+/**
+ * Tạo đơn hàng từ Chatbot: luôn lấy giá & kiểm tra tồn kho trực tiếp từ DB trong transaction.
+ */
+async function createOrderFromChatbot({
+  req,
+  userId,
+  userEmail,
+  items,
+  recipientName,
+  recipientPhone,
+  shippingAddress,
+  paymentMethod = 'COD',
+  shippingFee = DEFAULT_SHIPPING_FEE,
+}) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > 20) {
+    return { success: false, message: 'Danh sách sản phẩm đặt hàng không hợp lệ!' }
+  }
+
+  // Gộp sản phẩm trùng ID và kiểm tra số lượng
+  const mergedMap = new Map()
+  for (const rawItem of items) {
+    const productId = parseInt(rawItem?.productId ?? rawItem?.id, 10)
+    const quantity = parseInt(rawItem?.quantity, 10) || 1
+    if (!Number.isInteger(productId) || productId <= 0 || quantity < 1 || quantity > 50) {
+      return { success: false, message: 'Mã sản phẩm hoặc số lượng đặt hàng không hợp lệ (tối đa 50 mỗi loại)!' }
+    }
+    mergedMap.set(productId, (mergedMap.get(productId) || 0) + quantity)
+  }
+
+  const profile = await getCustomerOrderProfile(userId)
+  if (!profile) {
+    return { success: false, message: 'Không tìm thấy tài khoản khách hàng!' }
+  }
+  if (!profile.user.dang_hoat_dong) {
+    return { success: false, message: 'Tài khoản của bạn đã bị khóa!' }
+  }
+
+  const finalName = String(recipientName || profile.resolved.hoTen || '').trim()
+  const finalPhone = normalizePhone(recipientPhone || profile.resolved.soDienThoai)
+  const finalAddress = String(shippingAddress || profile.resolved.diaChi || '').trim()
+
+  const missing = []
+  if (!finalName || finalName.length < 2) missing.push('họ tên người nhận')
+  if (!isValidVietnamesePhone(finalPhone)) missing.push('số điện thoại hợp lệ')
+  if (!isValidShippingAddress(finalAddress)) missing.push('địa chỉ giao hàng cụ thể')
+
+  if (missing.length > 0) {
+    return {
+      success: false,
+      needsInfo: true,
+      missingFields: missing,
+      message: `Khách hàng chưa có đủ thông tin: ${missing.join(', ')}. Hãy hỏi khách hàng cung cấp trước khi lên đơn!`,
+    }
+  }
+
+  const normalizedPayment = paymentMethod === 'Chuyển khoản' ? 'Chuyển khoản' : 'COD'
+  const initialStatus = normalizedPayment === 'Chuyển khoản' ? 'Chờ thanh toán' : 'Chờ xác nhận'
+
+  const pool = await getPool()
+  const conn = await pool.getConnection()
+  let transactionActive = false
+
+  let orderId = null
+  const resolvedItems = []
+  let itemsTotal = 0
+
+  try {
+    await conn.beginTransaction()
+    transactionActive = true
+
+    for (const [productId, quantity] of mergedMap.entries()) {
+      const stockRes = await query(
+        `SELECT id, ten_san_pham, gia_ban, so_luong_kho, trang_thai
+         FROM SanPham
+         WHERE id = @productId
+         FOR UPDATE`,
+        { productId },
+        conn
+      )
+
+      if (!stockRes.recordset.length) {
+        await conn.rollback()
+        transactionActive = false
+        conn.release()
+        return { success: false, message: `Sản phẩm ID ${productId} không tồn tại!` }
+      }
+
+      const product = stockRes.recordset[0]
+      if (product.trang_thai === 'Ẩn' || product.trang_thai === 'Hết hàng') {
+        await conn.rollback()
+        transactionActive = false
+        conn.release()
+        return { success: false, message: `Sản phẩm "${product.ten_san_pham}" hiện đang ngừng bán hoặc hết hàng.` }
+      }
+
+      if (Number(product.so_luong_kho) < quantity) {
+        await conn.rollback()
+        transactionActive = false
+        conn.release()
+        return {
+          success: false,
+          message: `Sản phẩm "${product.ten_san_pham}" không đủ tồn kho (còn ${product.so_luong_kho}, khách đặt ${quantity}).`,
+        }
+      }
+
+      const unitPrice = Number(product.gia_ban)
+      itemsTotal += unitPrice * quantity
+      resolvedItems.push({
+        id: product.id,
+        ten_san_pham: product.ten_san_pham,
+        quantity,
+        gia_ban: unitPrice,
+      })
+    }
+
+    const totalAmount = itemsTotal + Number(shippingFee || 0)
+
+    const orderInsert = await query(
+      `INSERT INTO DonHang (id_nguoi_dung, tong_tien_hang, dia_chi_giao_hang, phuong_thuc_thanh_toan, trang_thai_don_hang, ngay_dat)
+       VALUES (@userId, @totalAmount, @address, @paymentMethod, @status, UTC_TIMESTAMP())`,
+      {
+        userId,
+        totalAmount,
+        address: finalAddress,
+        paymentMethod: normalizedPayment,
+        status: initialStatus,
+      },
+      conn
+    )
+
+    orderId = orderInsert.insertId
+
+    for (const item of resolvedItems) {
+      await query(
+        `UPDATE SanPham SET so_luong_kho = so_luong_kho - @quantity WHERE id = @productId`,
+        { productId: item.id, quantity: item.quantity },
+        conn
+      )
+      await query(
+        `INSERT INTO ChiTietDonHang (id_don_hang, id_san_pham, so_luong, gia_don_vi)
+         VALUES (@orderId, @productId, @quantity, @price)`,
+        {
+          orderId,
+          productId: item.id,
+          quantity: item.quantity,
+          price: item.gia_ban,
+        },
+        conn
+      )
+    }
+
+    await conn.commit()
+    transactionActive = false
+    conn.release()
+
+    // Lưu địa chỉ mới nếu khách chưa từng lưu trước đó
+    try {
+      await saveCustomerAddress(userId, {
+        ho_ten: finalName,
+        so_dien_thoai: finalPhone,
+        dia_chi: finalAddress,
+      })
+    } catch (addrErr) {
+      console.error('[Chatbot Order] Lưu địa chỉ lỗi:', addrErr.message)
+    }
+
+    const totalAmountFinal = itemsTotal + Number(shippingFee || 0)
+    let emailResult = null
+    try {
+      emailResult = await sendOrderConfirmationEmail({
+        orderId,
+        toEmail: userEmail || '',
+        customerName: finalName,
+        customerPhone: finalPhone,
+        address: finalAddress,
+        cartItems: resolvedItems,
+        totalAmount: totalAmountFinal,
+        paymentMethod: normalizedPayment,
+      })
+    } catch (emailErr) {
+      console.error('[Chatbot Order] Email error:', emailErr.message)
+    }
+
+    try {
+      const tieuDe = normalizedPayment === 'Chuyển khoản'
+        ? `Đơn hàng #${orderId} đang chờ thanh toán`
+        : 'Đặt hàng thành công'
+      const ngayDuKienText = emailResult?.estimatedDeliveryDate
+        ? ` Dự kiến giao hàng: ${emailResult.estimatedDeliveryDate}.`
+        : ''
+      const noiDung = normalizedPayment === 'Chuyển khoản'
+        ? `Đơn hàng #${orderId} đặt qua trợ lý AI đã được tạo.${ngayDuKienText} Vui lòng hoàn tất thanh toán chuyển khoản.`
+        : `Đơn hàng #${orderId} đặt qua trợ lý AI đã được tiếp nhận (${normalizedPayment}).${ngayDuKienText}`
+
+      await query(
+        `INSERT INTO ThongBao (id_nguoi_dung, tieu_de, noi_dung, loai, ngay_tao)
+         VALUES (@userId, @tieuDe, @noiDung, 'DonHang', UTC_TIMESTAMP())`,
+        { userId, tieuDe, noiDung }
+      )
+    } catch (notifErr) {
+      console.error('[Chatbot Order] ThongBao error:', notifErr.message)
+    }
+
+    if (normalizedPayment !== 'Chuyển khoản') {
+      try {
+        const maThu = 'TN' + String(Date.now()).slice(-6) + orderId
+        const moTaThu = `Đơn hàng #${orderId} - ${resolvedItems.map((i) => i.ten_san_pham).join(', ')}`
+        await query(
+          `INSERT INTO ThuChi (ma_giao_dich, loai, danh_muc, mo_ta, so_tien, ngay_giao_dich)
+           VALUES (@ma, 'Thu', 'Bán hàng', @moTa, @soTien, UTC_DATE())`,
+          { ma: maThu, moTa: moTaThu, soTien: totalAmountFinal }
+        )
+      } catch (thuChiErr) {
+        console.error('[Chatbot Order] ThuChi error:', thuChiErr.message)
+      }
+    }
+
+    let checkoutUrl = null
+    if (normalizedPayment === 'Chuyển khoản' && payosClient) {
+      try {
+        const frontendOrigin = process.env.FRONTEND_URL || 'http://localhost:5173'
+        const orderCode = Number(orderId.toString() + Date.now().toString().slice(-6))
+        const paymentLinkResponse = await payosClient.paymentRequests.create({
+          orderCode,
+          amount: Math.round(totalAmountFinal),
+          description: `AetherOrder ${orderId}`,
+          items: resolvedItems.map((item) => ({
+            name: item.ten_san_pham,
+            quantity: item.quantity,
+            price: item.gia_ban,
+          })),
+          returnUrl: `${frontendOrigin}/my-orders`,
+          cancelUrl: `${frontendOrigin}/checkout`,
+          expiredAt: Math.floor(Date.now() / 1000) + 600,
+        })
+
+        checkoutUrl = paymentLinkResponse.checkoutUrl || null
+        await query(
+          'UPDATE DonHang SET PayOSOrderCode = @code, PayOSCheckoutUrl = @url, PayOSQrCode = @qrCode WHERE id = @id',
+          {
+            code: paymentLinkResponse.orderCode,
+            url: checkoutUrl || '',
+            qrCode: paymentLinkResponse.qrCode || '',
+            id: orderId,
+          }
+        )
+      } catch (payosErr) {
+        console.error('[Chatbot Order] PayOS error:', payosErr.message)
+      }
+    }
+
+    if (req) {
+      logAudit(req, 'TAO_DON_HANG_CHATBOT', `DonHang#${orderId}`, {
+        totalAmount: totalAmountFinal,
+        paymentMethod: normalizedPayment,
+        itemCount: resolvedItems.length,
+      })
+    }
+
+    return {
+      success: true,
+      order: {
+        orderId,
+        status: initialStatus,
+        paymentMethod: normalizedPayment,
+        shippingFee: Number(shippingFee || 0),
+        itemsTotal,
+        totalAmount: totalAmountFinal,
+        recipientName: finalName,
+        recipientPhone: finalPhone,
+        shippingAddress: finalAddress,
+        items: resolvedItems,
+        checkoutUrl,
+        estimatedDeliveryDate: emailResult?.estimatedDeliveryDate || null,
+      },
+    }
+  } catch (err) {
+    if (transactionActive) {
+      try { await conn.rollback() } catch {}
+    }
+    try { conn.release() } catch {}
+    console.error('[Chatbot Order] Transaction error:', err.message)
+    return { success: false, message: 'Lỗi hệ thống khi tạo đơn hàng!' }
+  }
+}
+
+module.exports = {
+  DEFAULT_SHIPPING_FEE,
+  normalizePhone,
+  isValidVietnamesePhone,
+  isValidShippingAddress,
+  getCustomerOrderProfile,
+  saveCustomerAddress,
+  getCustomerRecentOrders,
+  createOrderFromChatbot,
+}
