@@ -1,4 +1,5 @@
 const express = require('express')
+const http = require('http')
 const cors = require('cors')
 const helmet = require('helmet')
 const rateLimit = require('express-rate-limit')
@@ -8,8 +9,10 @@ require('dotenv').config()
 const { ensureSecuritySchema } = require('./utils/securityMigration')
 const { startPlantCareScheduler } = require('./utils/plantCareAgent')
 const { wafMiddleware } = require('./middleware/wafMiddleware')
+const { initSupportSocket } = require('./socket/supportSocket')
 
 const app = express()
+const server = http.createServer(app)
 const PORT = process.env.PORT || 5000
 
 // ─── Tin tưởng Reverse Proxy (Render / Cloudflare) để lấy đúng IP thật ───
@@ -161,6 +164,7 @@ app.use('/api/notifications', require('./routes/notifications'))
 app.use('/api/thu-chi',       require('./routes/thuChi'))
 app.use('/api/vouchers',      require('./routes/vouchers'))
 app.use('/api/care-schedules', require('./routes/careSchedules'))
+app.use('/api/support-chat',  require('./routes/supportChat'))
 
 // ─── Health check ───
 app.get('/', (req, res) => {
@@ -183,9 +187,11 @@ app.use((err, req, res, next) => {
 })
 
 // ─── Start ───
+initSupportSocket(server, ALLOWED_ORIGINS)
+
 ensureSecuritySchema().then(() => {
   startPlantCareScheduler()
-  app.listen(PORT, () => {
+  server.listen(PORT, () => {
     console.log(`🚀 Server chạy tại http://localhost:${PORT}`)
   })
 })

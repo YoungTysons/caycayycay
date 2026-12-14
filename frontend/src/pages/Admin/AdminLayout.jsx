@@ -5,7 +5,7 @@ import {
   FiPackage, FiLogOut, FiMenu, FiX, FiFileText, FiShoppingBag,
   FiUsers, FiStar, FiRefreshCw, FiChevronDown, FiBell,
   FiDollarSign, FiBox, FiPieChart, FiTruck, FiAlertOctagon, FiSettings,
-  FiCreditCard, FiShield, FiMessageSquare, FiTag
+  FiCreditCard, FiShield, FiMessageSquare, FiTag, FiMessageCircle
 } from 'react-icons/fi'
 import { useAuth } from '../../context/AuthContext'
 import './AdminLayout.css'
@@ -20,12 +20,13 @@ function AdminLayout() {
   const notiRef = useRef(null)
   const navigate = useNavigate()
   const location = useLocation()
+  const isCSKH = currentUser?.vai_tro === 'CSKH'
 
   const [notifications, setNotifications] = useState([])
 
   const fetchNotifications = async () => {
     try {
-      if (!token) return
+      if (!token || isCSKH) return
       const res = await fetch(`${API_ORIGIN}/api/notifications/admin`, {
         headers: {
           'Authorization': `Bearer ${token}`
@@ -44,8 +45,10 @@ function AdminLayout() {
 
   useEffect(() => {
     if (!token) return
-    fetchNotifications()
-    const interval = setInterval(fetchNotifications, 30000) // Poll every 30 seconds
+    if (!isCSKH) {
+      fetchNotifications()
+    }
+    const interval = isCSKH ? null : setInterval(fetchNotifications, 30000)
 
     const handleClickOutside = (e) => {
       if (profileRef.current && !profileRef.current.contains(e.target)) setProfileOpen(false)
@@ -53,10 +56,10 @@ function AdminLayout() {
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => {
-      clearInterval(interval)
+      if (interval) clearInterval(interval)
       document.removeEventListener('mousedown', handleClickOutside)
     }
-  }, [token])
+  }, [token, isCSKH])
 
   const formatTime = (timeStr) => {
     if (!timeStr) return ''
@@ -92,6 +95,7 @@ function AdminLayout() {
     if (isActive('/admin/products')) return 'Quản lý sản phẩm'
     if (isActive('/admin/blogs')) return 'Quản lý bài viết'
     if (isActive('/admin/reviews')) return 'Quản lý đánh giá'
+    if (isActive('/admin/chat')) return 'Chat 1-1 CSKH'
     if (isActive('/admin/orders')) return 'Quản lý đơn hàng'
     if (isActive('/admin/vouchers')) return 'Quản lý phiếu giảm giá'
     if (isActive('/admin/finance')) return 'Quản lý thu chi'
@@ -106,7 +110,16 @@ function AdminLayout() {
     return 'Dashboard'
   }
 
-  const sidebarLinks = [
+  const sidebarLinks = isCSKH
+    ? [
+        {
+          section: 'Hỗ trợ khách hàng',
+          links: [
+            { to: '/admin/chat', icon: <FiMessageCircle size={18} />, label: 'Chat 1-1' },
+          ]
+        }
+      ]
+    : [
     {
       section: 'Tổng quan',
       links: [
@@ -119,6 +132,7 @@ function AdminLayout() {
         { to: '/admin/blogs', icon: <FiFileText size={18} />, label: 'Bài viết (Blog)' },
         { to: '/admin/reviews', icon: <FiStar size={18} />, label: 'Đánh giá' },
         { to: '/admin/feedbacks', icon: <FiMessageSquare size={18} />, label: 'Phản hồi khách hàng' },
+        { to: '/admin/chat', icon: <FiMessageCircle size={18} />, label: 'Chat 1-1' },
         { to: '/admin/experts', icon: <FiUsers size={18} />, label: 'Chuyên gia' },
       ]
     },
@@ -244,13 +258,14 @@ function AdminLayout() {
               {sidebarOpen ? <FiX size={22} /> : <FiMenu size={22} />}
             </button>
             <div className="admin-header__breadcrumb">
-              <span>Admin</span>
+              <span>{isCSKH ? 'CSKH' : 'Admin'}</span>
               <span className="admin-header__breadcrumb-sep">/</span>
               <span className="admin-header__breadcrumb-current">{getPageTitle()}</span>
             </div>
           </div>
           <div className="admin-header__actions">
-            {/* Notification Bell */}
+            {/* Notification Bell (Admin only) */}
+            {!isCSKH && (
             <div className="admin-noti" ref={notiRef}>
               <button className="admin-noti__trigger" onClick={() => setNotiOpen(!notiOpen)} id="admin-noti-btn">
                 <FiBell size={20} />
@@ -293,6 +308,7 @@ function AdminLayout() {
                 </div>
               )}
             </div>
+            )}
 
             {/* Profile */}
             <div className="admin-profile" ref={profileRef}>
@@ -307,10 +323,10 @@ function AdminLayout() {
               {profileOpen && (
                 <div className="admin-profile__dropdown">
                   <div className="admin-profile__dropdown-header">
-                    <div className="admin-profile__dropdown-avatar">A</div>
+                    <div className="admin-profile__dropdown-avatar">{currentUser?.ho_ten?.charAt(0) || 'A'}</div>
                     <div>
-                      <div className="admin-profile__dropdown-name">Admin</div>
-                      <div className="admin-profile__dropdown-email">admin@aether.com</div>
+                      <div className="admin-profile__dropdown-name">{currentUser?.ho_ten || 'Admin'}</div>
+                      <div className="admin-profile__dropdown-email">{currentUser?.email || ''}</div>
                     </div>
                   </div>
                   <div className="admin-profile__dropdown-divider"></div>

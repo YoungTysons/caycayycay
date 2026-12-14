@@ -218,6 +218,30 @@ const Contact = () => {
                 ))}
               </div>
             </article>
+
+            <article className="bg-secondary-container/60 border border-outline-variant rounded-xl p-5 flex flex-col gap-3">
+              <div className="flex items-start gap-4">
+                <div className="w-11 h-11 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+                  <Icon name="support_agent" className="text-[22px]" />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <h2 className="font-title text-title-md text-on-surface">
+                    Chat Với Chúng Tôi
+                  </h2>
+                  <p className="font-body text-body-md text-on-surface-variant">
+                    Nhắn tin trực tiếp 1-1 với nhân viên chăm sóc khách hàng để được hỗ trợ đơn hàng và tư vấn cây cảnh.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('open-support-chat'))}
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-primary text-on-primary hover:opacity-95 transition-opacity font-label text-label-md font-semibold cursor-pointer"
+              >
+                <Icon name="chat" className="text-[19px]" />
+                <span>Mở chat với CSKH</span>
+              </button>
+            </article>
           </div>
 
           {/* 3. Right Column — Contact Form Card */}
