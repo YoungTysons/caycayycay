@@ -5,7 +5,7 @@ import {
   FiPackage, FiLogOut, FiMenu, FiX, FiFileText, FiShoppingBag,
   FiUsers, FiStar, FiRefreshCw, FiChevronDown, FiBell,
   FiDollarSign, FiBox, FiPieChart, FiTruck, FiAlertOctagon, FiSettings,
-  FiCreditCard, FiShield, FiMessageSquare
+  FiCreditCard, FiShield, FiMessageSquare, FiTag
 } from 'react-icons/fi'
 import { useAuth } from '../../context/AuthContext'
 import './AdminLayout.css'
@@ -93,6 +93,7 @@ function AdminLayout() {
     if (isActive('/admin/blogs')) return 'Quản lý bài viết'
     if (isActive('/admin/reviews')) return 'Quản lý đánh giá'
     if (isActive('/admin/orders')) return 'Quản lý đơn hàng'
+    if (isActive('/admin/vouchers')) return 'Quản lý phiếu giảm giá'
     if (isActive('/admin/finance')) return 'Quản lý thu chi'
     if (isActive('/admin/inventory')) return 'Quản lý kho'
     if (isActive('/admin/suppliers')) return 'Nhà cung cấp'
@@ -126,6 +127,7 @@ function AdminLayout() {
       links: [
         { to: '/admin/products', icon: <FiPackage size={18} />, label: 'Sản phẩm' },
         { to: '/admin/orders', icon: <FiShoppingBag size={18} />, label: 'Đơn hàng' },
+        { to: '/admin/vouchers', icon: <FiTag size={18} />, label: 'Phiếu giảm giá' },
         { to: '/admin/inventory', icon: <FiBox size={18} />, label: 'Hàng tồn kho' },
         { to: '/admin/suppliers', icon: <FiTruck size={18} />, label: 'Nhà cung cấp' },
         { to: '/admin/finance', icon: <FiDollarSign size={18} />, label: 'Quản lý thu chi' },

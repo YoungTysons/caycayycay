@@ -158,6 +158,7 @@ app.use('/api/contact',       require('./routes/contact'))
 app.use('/api/experts',       require('./routes/experts'))
 app.use('/api/notifications', require('./routes/notifications'))
 app.use('/api/thu-chi',       require('./routes/thuChi'))
+app.use('/api/vouchers',      require('./routes/vouchers'))
 
 // ─── Health check ───
 app.get('/', (req, res) => {

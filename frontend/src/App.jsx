@@ -29,6 +29,7 @@ import SupplierManager from './pages/Admin/SupplierManager'
 import UserManager from './pages/Admin/UserManager'
 import ReviewManager from './pages/Admin/ReviewManager'
 import BugReportManager from './pages/Admin/BugReportManager'
+import VoucherManager from './pages/Admin/VoucherManager'
 import PaymentConfig from './pages/Admin/ConfigManager/PaymentConfig'
 import AccountConfig from './pages/Admin/ConfigManager/AccountConfig'
 import FeedbackManager from './pages/Admin/FeedbackManager'
@@ -196,6 +197,7 @@ function App() {
               <Route path="products" element={<ProductManager />} />
               <Route path="blogs" element={<BlogManager />} />
               <Route path="orders" element={<OrderManager />} />
+              <Route path="vouchers" element={<VoucherManager />} />
               <Route path="finance" element={<FinanceManager />} />
               <Route path="inventory" element={<InventoryManager />} />
               <Route path="suppliers" element={<SupplierManager />} />

@@ -272,10 +272,14 @@ function Checkout() {
 
   const calculateDiscount = () => {
     if (!appliedVoucher) return 0
-    if (appliedVoucher.loai_voucher === 'percentage') {
-      return (cartTotal * appliedVoucher.gia_tri) / 100
+    const isPercent =
+      appliedVoucher.loai_giam_gia === 'PhanTram' || appliedVoucher.loai_voucher === 'percentage'
+    if (isPercent) {
+      const raw = (cartTotal * Number(appliedVoucher.gia_tri || 0)) / 100
+      const cap = Number(appliedVoucher.giam_toi_da || 0)
+      return cap > 0 ? Math.min(raw, cap) : raw
     }
-    return appliedVoucher.gia_tri
+    return Number(appliedVoucher.gia_tri || 0)
   }
 
   const discountAmount = calculateDiscount()
@@ -738,7 +742,7 @@ function Checkout() {
                             </span>
                             <span className="font-body text-label-md text-on-surface-variant">
                               Giảm{' '}
-                              {v.loai_voucher === 'percentage'
+                              {v.loai_giam_gia === 'PhanTram' || v.loai_voucher === 'percentage'
                                 ? `${v.gia_tri}%`
                                 : formatVND(v.gia_tri)}
                             </span>
@@ -1156,13 +1160,17 @@ function Checkout() {
                     className="p-4 rounded-lg border border-outline-variant hover:border-primary bg-surface cursor-pointer flex items-center justify-between gap-4"
                   >
                     <div>
-                      <p className="font-title text-title-md text-on-surface">{v.ten_voucher}</p>
+                      <p className="font-title text-title-md text-on-surface">
+                        {v.mo_ta || v.ten_voucher || v.ma_voucher}
+                      </p>
                       <p className="font-mono text-label-md text-primary mt-0.5">
                         Mã: <strong>{v.ma_voucher}</strong>
                       </p>
                       <p className="font-body text-body-md text-on-surface-variant mt-0.5">
                         Đơn từ {formatVND(v.gia_tri_don_hang_toi_thieu)} · Giảm{' '}
-                        {v.loai_voucher === 'percentage' ? `${v.gia_tri}%` : formatVND(v.gia_tri)}
+                        {v.loai_giam_gia === 'PhanTram' || v.loai_voucher === 'percentage'
+                          ? `${v.gia_tri}%${v.giam_toi_da ? ` (tối đa ${formatVND(v.giam_toi_da)})` : ''}`
+                          : formatVND(v.gia_tri)}
                       </p>
                     </div>
                     <span className="px-3.5 py-1.5 rounded-full bg-primary text-on-primary font-label text-label-md shrink-0">

@@ -344,8 +344,8 @@ router.get('/vouchers', async (req, res) => {
   try {
     const result = await query(`
       SELECT * FROM Vouchers 
-      WHERE ngay_bat_dau <= NOW() 
-      AND ngay_ket_thuc >= NOW()
+      WHERE (ngay_bat_dau IS NULL OR ngay_bat_dau <= NOW())
+      AND (ngay_ket_thuc IS NULL OR ngay_ket_thuc >= NOW())
       AND trang_thai = 1
       AND so_luong > 0
       ORDER BY gia_tri DESC
@@ -367,7 +367,7 @@ router.get('/checkout-data', verifyToken, async (req, res) => {
     )
     const voucherRes = await query(`
       SELECT * FROM Vouchers 
-      WHERE ngay_ket_thuc > NOW()
+      WHERE (ngay_ket_thuc IS NULL OR ngay_ket_thuc > NOW())
     `).catch(() => ({ recordset: [] }))
 
     res.json({
@@ -385,14 +385,15 @@ router.get('/checkout-data', verifyToken, async (req, res) => {
 // Kiểm tra mã giảm giá
 router.get('/check-voucher', async (req, res) => {
     const { code, totalAmount } = req.query;
+    const cleanCode = String(code || '').trim().toUpperCase();
     try {
         const result = await query(`
             SELECT * FROM Vouchers 
-            WHERE ma_voucher = @code 
-            AND ngay_bat_dau <= NOW() 
-            AND ngay_ket_thuc >= NOW()
+            WHERE UPPER(ma_voucher) = @code 
+            AND (ngay_bat_dau IS NULL OR ngay_bat_dau <= NOW())
+            AND (ngay_ket_thuc IS NULL OR ngay_ket_thuc >= NOW())
             AND trang_thai = 1
-        `, { code });
+        `, { code: cleanCode });
 
         if (result.recordset.length === 0) {
             return res.status(404).json({ message: 'Mã giảm giá không tồn tại hoặc đã hết hạn!' });
