@@ -209,6 +209,13 @@ function Login() {
         })
         navigate('/admin')
       }
+    } else if (data.user.vai_tro === 'CSKH') {
+      showToast({
+        type: 'success',
+        title: 'Đăng nhập thành công',
+        message: `Chào mừng CSKH ${data.user.ho_ten || 'bạn'} quay trở lại!`,
+      })
+      navigate('/admin/chat')
     } else {
       showToast({
         type: 'success',

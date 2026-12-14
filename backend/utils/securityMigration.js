@@ -109,6 +109,43 @@ async function ensureSecuritySchema() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `)
 
+    await query(`
+      CREATE TABLE IF NOT EXISTS CuocTroChuyenCSKH (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        conversation_key VARCHAR(100) NOT NULL UNIQUE,
+        id_nguoi_dung INT NULL,
+        ten_khach VARCHAR(255) NOT NULL DEFAULT 'Khách vãng lai',
+        email_khach VARCHAR(255) NULL,
+        tin_nhan_cuoi TEXT NULL,
+        nguoi_gui_cuoi VARCHAR(20) NOT NULL DEFAULT 'customer',
+        chua_doc_admin INT NOT NULL DEFAULT 0,
+        chua_doc_khach INT NOT NULL DEFAULT 0,
+        id_cskh INT NULL,
+        ten_cskh VARCHAR(255) NULL,
+        ngay_tao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        ngay_cap_nhat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_cskh_updated (ngay_cap_nhat),
+        INDEX idx_cskh_owner (id_cskh)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `)
+
+    await ensureColumn('CuocTroChuyenCSKH', 'id_cskh', 'INT NULL')
+    await ensureColumn('CuocTroChuyenCSKH', 'ten_cskh', 'VARCHAR(255) NULL')
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS TinNhanCSKH (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        id_cuoc_tro_chuyen INT NOT NULL,
+        nguoi_gui VARCHAR(20) NOT NULL,
+        id_nguoi_gui INT NULL,
+        ten_nguoi_gui VARCHAR(255) NULL,
+        noi_dung TEXT NOT NULL,
+        da_doc TINYINT(1) NOT NULL DEFAULT 0,
+        ngay_tao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_cskh_msg_conv (id_cuoc_tro_chuyen, id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `)
+
     // Khởi tạo ngay_doi_mat_khau cho các tài khoản cũ nếu đang NULL
     await query(`
       UPDATE NguoiDung

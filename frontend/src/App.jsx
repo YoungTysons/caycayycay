@@ -32,6 +32,8 @@ import ReviewManager from './pages/Admin/ReviewManager'
 import BugReportManager from './pages/Admin/BugReportManager'
 import VoucherManager from './pages/Admin/VoucherManager'
 import PaymentConfig from './pages/Admin/ConfigManager/PaymentConfig'
+import ChatManager from './pages/Admin/ChatManager'
+import SupportChatModal from './components/SupportChatModal/SupportChatModal'
 import AccountConfig from './pages/Admin/ConfigManager/AccountConfig'
 import FeedbackManager from './pages/Admin/FeedbackManager'
 import CartDrawer from './components/CartDrawer/CartDrawer'
@@ -88,15 +90,24 @@ const UserRoute = ({ children }) => {
   return children
 }
 
-// Thành phần bảo vệ route cho Admin (Chỉ cho Admin vào)
+// Thành phần bảo vệ route cho Admin & CSKH (CSKH chỉ được vào /admin/chat)
 const AdminRoute = ({ children }) => {
   const { currentUser, loading } = useAuth()
+  const location = useLocation()
 
   if (loading) return null
 
-  if (!currentUser || !currentUser.la_admin) {
+  const isAdmin = Boolean(currentUser?.la_admin)
+  const isCSKH = currentUser?.vai_tro === 'CSKH'
+
+  if (!currentUser || (!isAdmin && !isCSKH)) {
     return <Navigate to="/login" replace />
   }
+
+  if (isCSKH && !location.pathname.startsWith('/admin/chat')) {
+    return <Navigate to="/admin/chat" replace />
+  }
+
   return children
 }
 
@@ -108,12 +119,12 @@ const PublicRoute = ({ children }) => {
   if (loading) return null
 
   if (currentUser) {
-    return (
-      <Navigate
-        to={currentUser.la_admin ? '/admin' : location.state?.from || '/'}
-        replace
-      />
-    )
+    const dest = currentUser.la_admin
+      ? '/admin'
+      : currentUser.vai_tro === 'CSKH'
+        ? '/admin/chat'
+        : location.state?.from || '/'
+    return <Navigate to={dest} replace />
   }
   return children
 }
@@ -166,6 +177,7 @@ function App() {
         )}
         {!hideHeaderFooter && <CartDrawer />}
         {!hideHeaderFooter && <Chatbot />}
+        {!hideHeaderFooter && <SupportChatModal />}
 
         <Motion.div
           key={isAdminPath ? 'admin-shell' : location.pathname}
@@ -207,6 +219,7 @@ function App() {
               <Route path="reviews" element={<ReviewManager />} />
               <Route path="experts" element={<ExpertManager />} />
               <Route path="feedbacks" element={<FeedbackManager />} />
+              <Route path="chat" element={<ChatManager />} />
               <Route path="config">
                 <Route index element={<Navigate to="/admin/config/payment" replace />} />
                 <Route path="payment" element={<PaymentConfig />} />

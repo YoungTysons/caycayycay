@@ -268,7 +268,11 @@ function ProductManager() {
         })
         const json = await res.json()
         if (!res.ok) throw new Error(json.error)
-        showToast('Đã thêm sản phẩm mới!')
+        showToast(
+          json.handbookSync?.added
+            ? `Đã thêm sản phẩm & tự động cập nhật cẩm nang (${json.handbookSync.source === 'ai' ? 'AI quét' : 'chuẩn hóa'})!`
+            : 'Đã thêm sản phẩm mới!'
+        )
       } else {
         const res = await fetch(`${API}/api/san-pham/${data._dbId}`, {
           method: 'PUT',

@@ -565,6 +565,20 @@ function Header({ onOpenOrders, onOpenProfile }) {
                         </button>
                       )}
 
+                      {currentUser?.vai_tro === 'CSKH' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false)
+                            navigate('/admin/chat')
+                          }}
+                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-left font-label text-body-md text-primary bg-secondary-container/60 hover:bg-secondary-container transition-colors border-y border-outline-variant"
+                        >
+                          <Icon name="support_agent" className="text-[18px]" />
+                          <span>Kênh Chat 1-1 CSKH</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleLogout}

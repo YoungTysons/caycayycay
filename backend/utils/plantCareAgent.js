@@ -4,6 +4,7 @@ const {
   sendPlantCareGuideEmail,
   sendDailyPlantCareReminderEmail,
 } = require('./emailService')
+const { parseHandbookPlants } = require('./handbookSync')
 
 // Danh mục không phải cây sống (không lên lịch tưới nước)
 const NON_PLANT_CATEGORIES = new Set(['Chậu & Bình Hoa', 'Chăm Sóc Cây'])
@@ -277,6 +278,16 @@ function resolvePlantCareProfile(product) {
       return profile
     }
   }
+
+  // Đọc động từ cẩm nang MD (cho các cây mới thêm gần đây)
+  const dynamicProfiles = parseHandbookPlants()
+  const bySku = dynamicProfiles.find((p) => sku && p.sku === sku)
+  if (bySku) return bySku
+  const byName = dynamicProfiles.find((p) => {
+    const pName = removeVietnameseTones(p.name || '').toLowerCase()
+    return nameClean && pName && (nameClean.includes(pName) || pName.includes(nameClean))
+  })
+  if (byName) return byName
 
   // Fallback theo danh mục hoặc hướng dẫn chăm sóc trong DB
   const customGuide = String(product.huong_dan_cham_soc || '').trim()

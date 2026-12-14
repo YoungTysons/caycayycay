@@ -11,6 +11,7 @@ const {
   getCustomerRecentOrders,
   createOrderFromChatbot,
 } = require('../utils/orderService')
+const { parseHandbookPlants } = require('../utils/handbookSync')
 require('dotenv').config()
 
 const modelName = 'gemini-3.5-flash'
@@ -216,6 +217,7 @@ router.post('/chat', async (req, res) => {
       where: { trang_thai: { notIn: ['Ẩn', 'Hết hàng'] } },
       select: {
         id: true,
+        ma_sku: true,
         ten_san_pham: true,
         gia_ban: true,
         so_luong_kho: true,
@@ -230,18 +232,24 @@ router.post('/chat', async (req, res) => {
 
     const allProducts = rows.map((p) => ({
       id: p.id,
+      ma_sku: p.ma_sku,
       ten_san_pham: p.ten_san_pham,
       gia_ban: Number(p.gia_ban),
       so_luong_kho: p.so_luong_kho,
       ten_danh_muc: p.danh_muc?.ten_danh_muc || 'Cây cảnh',
       anh_bia: p.anh_san_pham_list[0]?.duong_dan_anh || null,
     }))
+    const handbookPlants = parseHandbookPlants()
+    const handbookBySku = new Map(handbookPlants.map((h) => [h.sku, h]))
 
     const productList = allProducts
-      .map(
-        (p) =>
-          `- [ID=${p.id}] ${p.ten_san_pham} (Loại: ${p.ten_danh_muc}, Giá: ${Number(p.gia_ban).toLocaleString('vi-VN')}đ, Tồn kho: ${p.so_luong_kho})`
-      )
+      .map((p) => {
+        const hb = handbookBySku.get(String(p.ma_sku || '').trim().toUpperCase())
+        const careTip = hb
+          ? `Tưới: ${hb.frequencyLabel}; Ánh sáng: ${hb.lightSummary}`
+          : p.huong_dan_cham_soc || ''
+        return `- [ID=${p.id}] ${p.ten_san_pham} (Loại: ${p.ten_danh_muc}, Giá: ${Number(p.gia_ban).toLocaleString('vi-VN')}đ, Tồn kho: ${p.so_luong_kho}${careTip ? `, Chăm sóc: ${careTip}` : ''})`
+      })
       .join('\n')
 
     const cartContext = buildCartContext(rawCartItems, allProducts)

@@ -2,6 +2,8 @@ const express = require('express')
 const router = express.Router()
 const { prisma } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
+const { logAudit } = require('../utils/auditLogger')
+const { scanAndSyncNewPlantToHandbook } = require('../utils/handbookSync')
 
 function formatProduct(s, soldMap = null) {
   return {
@@ -330,7 +332,9 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
     ten_san_pham, ma_sku, id_danh_muc,
     gia_ban, gia_cu, gia_nhap,
     chat_lieu_chau, don_vi, nhan_san_pham,
-    so_luong_kho, so_luong_toi_thieu, mo_ta, anh_bia,
+    so_luong_kho, so_luong_toi_thieu, mo_ta,
+    huong_dan_cham_soc,
+    anh_bia,
   } = req.body
 
   if (!ten_san_pham || gia_ban === undefined || gia_ban === null) {
@@ -349,6 +353,7 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
     Date.now()
 
   const sku = ma_sku || 'SP' + Date.now()
+  const catId = id_danh_muc ? parseInt(id_danh_muc, 10) : null
 
   try {
     const created = await prisma.sanPham.create({
@@ -356,7 +361,7 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
         ten_san_pham,
         duong_dan_seo: slug,
         ma_sku: sku,
-        id_danh_muc: id_danh_muc ? parseInt(id_danh_muc, 10) : null,
+        id_danh_muc: catId,
         gia_ban: Number(gia_ban),
         gia_cu: gia_cu ? Number(gia_cu) : null,
         gia_nhap: gia_nhap ? Number(gia_nhap) : 0,
@@ -371,12 +376,61 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
           ? { anh_san_pham_list: { create: { duong_dan_anh: anh_bia, la_anh_chinh: true } } }
           : {}),
       },
+      include: {
+        danh_muc: { select: { ten_danh_muc: true } },
+      },
     })
 
-    res.status(201).json({ message: 'Thêm sản phẩm thành công!', id: created.id })
+    let handbookSync = null
+    try {
+      handbookSync = await scanAndSyncNewPlantToHandbook({
+        productId: created.id,
+        sku,
+        ten_san_pham,
+        categoryName: created.danh_muc?.ten_danh_muc || '',
+        mo_ta: mo_ta || '',
+        huong_dan_cham_soc: huong_dan_cham_soc || '',
+      })
+    } catch (syncErr) {
+      console.error('[SanPham/HandbookSync] Error:', syncErr.message)
+      handbookSync = { added: false, error: syncErr.message }
+    }
+
+    res.status(201).json({
+      message: 'Thêm sản phẩm thành công!',
+      id: created.id,
+      handbookSync,
+    })
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: err.message || 'Lỗi thêm sản phẩm' })
+  }
+})
+
+// POST /api/san-pham/:id/sync-handbook - [ADMIN] Cho AI quét lại 1 cây và thêm vào cẩm nang MD
+router.post('/:id/sync-handbook', verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10)
+    const p = await prisma.sanPham.findUnique({
+      where: { id },
+      include: { danh_muc: { select: { ten_danh_muc: true } } },
+    })
+
+    if (!p) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy sản phẩm!' })
+    }
+    const syncRes = await scanAndSyncNewPlantToHandbook({
+      productId: p.id,
+      sku: p.ma_sku,
+      ten_san_pham: p.ten_san_pham,
+      categoryName: p.danh_muc?.ten_danh_muc || '',
+      mo_ta: p.mo_ta || '',
+      huong_dan_cham_soc: '',
+    })
+    return res.json({ success: true, ...syncRes })
+  } catch (err) {
+    console.error('[SanPham/SyncHandbook] Error:', err.message)
+    return res.status(500).json({ success: false, message: 'Lỗi quét và cập nhật cẩm nang!' })
   }
 })
 

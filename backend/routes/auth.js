@@ -115,6 +115,7 @@ async function verifyRecaptchaToken(token, remoteIp) {
 
 function buildAuthPayload(user, extra = {}) {
   const laAdmin = ADMIN_ROLES.includes(user.vai_tro)
+  const laCskh = user.vai_tro === 'CSKH'
   const passwordAgeDays = getPasswordAgeDays(user.ngay_doi_mat_khau)
   const passwordExpired = laAdmin && isPasswordExpired(user.ngay_doi_mat_khau)
 
@@ -126,7 +127,11 @@ function buildAuthPayload(user, extra = {}) {
 
   return {
     success: true,
-    message: laAdmin ? `Chào mừng Admin ${user.ho_ten}!` : 'Đăng nhập thành công!',
+    message: laAdmin
+      ? `Chào mừng Admin ${user.ho_ten}!`
+      : laCskh
+        ? `Chào mừng CSKH ${user.ho_ten}!`
+        : 'Đăng nhập thành công!',
     token,
     passwordExpired,
     passwordAgeDays,
@@ -143,6 +148,7 @@ function buildAuthPayload(user, extra = {}) {
       passwordAgeDays,
       passwordExpired,
       la_admin: laAdmin,
+      la_cskh: laCskh,
     },
     ...extra,
   }
@@ -1212,6 +1218,7 @@ router.get('/me', async (req, res) => {
         passwordExpired,
         passwordMaxAgeDays: PASSWORD_MAX_AGE_DAYS,
         la_admin: laAdmin,
+        la_cskh: user.vai_tro === 'CSKH',
       },
     })
   } catch (err) {
