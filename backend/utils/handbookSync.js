@@ -187,12 +187,13 @@ function insertPlantIntoHandbookMarkdown({ sku, ten_san_pham, careData }) {
     return { added: false, reason: 'Cây đã có trong cẩm nang', sku: cleanSku }
   }
 
-  // 1. Chèn dòng mới vào cuối Bảng II (trước dòng phân cách --- của mục III)
+  // 1. Chèn dòng mới ngay sau dòng bảng cuối cùng của Bảng II (tránh chèn sau dòng trống làm ngắt bảng)
   const tableRow = `| **${cleanSku}** | ${cleanName} | ${careData.nhom_cay} | ${careData.anh_sang_chuan} | ${careData.lich_tuoi_tieu_chuan} | ${careData.muc_do_de_cham} |`
   const section3Marker = '\n---\n\n## III.'
   const sec3Idx = content.indexOf(section3Marker)
   if (sec3Idx !== -1) {
-    content = content.slice(0, sec3Idx) + '\n' + tableRow + content.slice(sec3Idx)
+    const beforeSec3 = content.slice(0, sec3Idx).trimEnd()
+    content = beforeSec3 + '\n' + tableRow + '\n' + content.slice(sec3Idx)
   } else {
     content += `\n${tableRow}\n`
   }

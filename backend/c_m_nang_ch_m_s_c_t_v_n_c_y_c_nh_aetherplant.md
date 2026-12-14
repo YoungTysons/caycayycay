@@ -36,6 +36,7 @@
 | **SUC-001** | Sen Đá Nâu | Sen đá / Xương rồng | Nắng sáng trực tiếp 4–5h | 7 – 10 ngày/lần (chỉ tưới vào gốc) | Trung bình |
 | **SUC-002** | Sen Đá Chuỗi Ngọc Bi | Sen đá / Xương rồng | Nắng sáng nhẹ / thoáng gió | 1 lần/tuần (tránh mưa tạt) | Trung bình |
 | **SUC-003** | Xương Rồng Tai Thỏ | Sen đá / Xương rồng | Nắng gắt trực tiếp nhiều giờ | 10 – 14 ngày/lần | Rất dễ |
+| **SP051300VPE** | Trầu Bà Nam Mỹ Mini | Trong nhà | Sáng gián tiếp / râm mát | 2 lần/tuần (kiểm tra đất 2–3cm) | Dễ |
 
 ---
 
@@ -82,6 +83,12 @@
 * **Đặc điểm tư vấn:** Kích thước nhỏ gọn để bàn, tán lá xòe xanh mướt tạo cảm giác thư thái, dịu mắt và **an toàn tuyệt đối cho thú cưng**.
 * **Nước & Độ ẩm:** Tưới 2–3 lần/tuần (nếu trồng thủy tinh thì thay nước sạch 1 lần/tuần, chỉ ngập 1/3 bộ rễ). Xịt phun sương lên tán lá vào buổi sáng giúp ngăn ngừa nhện đỏ làm khô vàng đầu lá.
 * **Chăm sóc định kỳ:** Đặt nơi râm mát, thoáng gió nhẹ. Dùng kéo tỉa gọn phần đầu lá nếu bị khô nâu do không khí điều hòa quá khô.
+
+#### 1.8. Trầu Bà Nam Mỹ Mini (`SP051300VPE`)
+* **Đặc điểm tư vấn:** Dáng lá xẻ thùy nhỏ nhắn như phiên bản thu nhỏ của Monstera, tốc độ leo giàn nhanh, tạo nét nhiệt đới hiện đại cho bàn làm việc và kệ sách. Ưa sáng tán xạ 50-70%, tưới 2 lần/tuần khi mặt đất khô 2cm.
+* **Nước & Đất:** Tưới 2 lần/tuần khi kiểm tra 2–3cm lớp đất mặt đã khô ráo; tưới đẫm quanh gốc và đổ bỏ nước đọng ở đĩa lót.
+* **Ánh sáng & Vị trí:** Đặt nơi có ánh sáng gián tiếp gần cửa sổ hoặc ánh đèn văn phòng; tránh nắng trưa chiếu thẳng và luồng gió điều hòa thổi trực tiếp.
+* **Chăm sóc định kỳ:** Lau sạch bụi mặt lá 1–2 tuần/lần, cắt tỉa lá vàng và bón phân tan chậm định kỳ 1 tháng/lần.
 
 ---
 
