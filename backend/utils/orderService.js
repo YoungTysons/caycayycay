@@ -1,6 +1,8 @@
-const { getPool, query } = require('../db')
+const { prisma, query } = require('../db')
 const { sendOrderConfirmationEmail } = require('./emailService')
 const { logAudit } = require('./auditLogger')
+const { generateOrderCode } = require('./orderCode')
+const { normalizeShippingAddress, validateShippingAddress } = require('./addressValidator')
 const { PayOS } = require('@payos/node')
 
 const DEFAULT_SHIPPING_FEE = 15000
@@ -31,7 +33,7 @@ function isValidVietnamesePhone(phone) {
 }
 
 function isValidShippingAddress(address) {
-  return typeof address === 'string' && address.trim().length >= 8
+  return validateShippingAddress(address).valid
 }
 
 /**
@@ -63,7 +65,7 @@ async function getCustomerOrderProfile(userId) {
 
   const hoTen = String(primaryAddr?.ho_ten || user.ho_ten || '').trim()
   const soDienThoai = String(primaryAddr?.so_dien_thoai || user.so_dien_thoai || '').trim()
-  const diaChi = String(primaryAddr?.dia_chi || user.dia_chi || '').trim()
+  const diaChi = normalizeShippingAddress(String(primaryAddr?.dia_chi || user.dia_chi || '').trim())
 
   const missingFields = []
   if (!hoTen) missingFields.push('họ tên người nhận')
@@ -102,16 +104,17 @@ async function saveCustomerAddress(userId, { ho_ten, so_dien_thoai, dia_chi }) {
 
   const cleanName = String(ho_ten || profile.resolved.hoTen || '').trim()
   const cleanPhone = normalizePhone(so_dien_thoai || profile.resolved.soDienThoai)
-  const cleanAddr = String(dia_chi || '').trim()
+  const addrCheck = validateShippingAddress(dia_chi)
+  if (!addrCheck.valid) {
+    return { success: false, message: addrCheck.message }
+  }
+  const cleanAddr = addrCheck.normalized
 
   if (!cleanName || cleanName.length < 2) {
     return { success: false, message: 'Vui lòng cung cấp họ tên người nhận hợp lệ.' }
   }
   if (!isValidVietnamesePhone(cleanPhone)) {
     return { success: false, message: 'Số điện thoại chưa đúng định dạng Việt Nam (10 số, bắt đầu bằng 03/05/07/08/09).' }
-  }
-  if (!isValidShippingAddress(cleanAddr)) {
-    return { success: false, message: 'Địa chỉ giao hàng quá ngắn, vui lòng ghi rõ số nhà/đường, phường/xã, quận/huyện, tỉnh/thành phố.' }
   }
 
   const isFirstAddress = profile.addresses.length === 0
@@ -165,7 +168,7 @@ async function saveCustomerAddress(userId, { ho_ten, so_dien_thoai, dia_chi }) {
 async function getCustomerRecentOrders(userId, limit = 5) {
   const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 10)
   const result = await query(
-    `SELECT d.id, d.tong_tien_hang, d.dia_chi_giao_hang, d.phuong_thuc_thanh_toan,
+    `SELECT d.id, d.ma_don_hang, d.tong_tien_hang, d.dia_chi_giao_hang, d.phuong_thuc_thanh_toan,
             d.trang_thai_don_hang, d.ngay_dat,
             (
               SELECT GROUP_CONCAT(CONCAT(s.ten_san_pham, ' x', c.so_luong) SEPARATOR ', ')
@@ -240,105 +243,91 @@ async function createOrderFromChatbot({
   const normalizedPayment = paymentMethod === 'Chuyển khoản' ? 'Chuyển khoản' : 'COD'
   const initialStatus = normalizedPayment === 'Chuyển khoản' ? 'Chờ thanh toán' : 'Chờ xác nhận'
 
-  const pool = await getPool()
-  const conn = await pool.getConnection()
-  let transactionActive = false
-
   let orderId = null
+  let maDonHang = null
   const resolvedItems = []
   let itemsTotal = 0
 
   try {
-    await conn.beginTransaction()
-    transactionActive = true
+    const txResult = await prisma.$transaction(async (tx) => {
+      for (const [productId, quantity] of mergedMap.entries()) {
+        const product = await tx.sanPham.findUnique({
+          where: { id: Number(productId) },
+          select: { id: true, ten_san_pham: true, gia_ban: true, so_luong_kho: true, trang_thai: true }
+        })
 
-    for (const [productId, quantity] of mergedMap.entries()) {
-      const stockRes = await query(
-        `SELECT id, ten_san_pham, gia_ban, so_luong_kho, trang_thai
-         FROM SanPham
-         WHERE id = @productId
-         FOR UPDATE`,
-        { productId },
-        conn
-      )
-
-      if (!stockRes.recordset.length) {
-        await conn.rollback()
-        transactionActive = false
-        conn.release()
-        return { success: false, message: `Sản phẩm ID ${productId} không tồn tại!` }
-      }
-
-      const product = stockRes.recordset[0]
-      if (product.trang_thai === 'Ẩn' || product.trang_thai === 'Hết hàng') {
-        await conn.rollback()
-        transactionActive = false
-        conn.release()
-        return { success: false, message: `Sản phẩm "${product.ten_san_pham}" hiện đang ngừng bán hoặc hết hàng.` }
-      }
-
-      if (Number(product.so_luong_kho) < quantity) {
-        await conn.rollback()
-        transactionActive = false
-        conn.release()
-        return {
-          success: false,
-          message: `Sản phẩm "${product.ten_san_pham}" không đủ tồn kho (còn ${product.so_luong_kho}, khách đặt ${quantity}).`,
+        if (!product) {
+          const err = new Error(`Sản phẩm ID ${productId} không tồn tại!`)
+          err.clientMessage = err.message
+          throw err
         }
+
+        if (product.trang_thai === 'Ẩn' || product.trang_thai === 'Hết hàng') {
+          const err = new Error(`Sản phẩm "${product.ten_san_pham}" hiện đang ngừng bán hoặc hết hàng.`)
+          err.clientMessage = err.message
+          throw err
+        }
+
+        const updatedStock = await tx.sanPham.updateMany({
+          where: { id: Number(productId), so_luong_kho: { gte: quantity } },
+          data: { so_luong_kho: { decrement: quantity } }
+        })
+
+        if (updatedStock.count === 0) {
+          const err = new Error(`Sản phẩm "${product.ten_san_pham}" không đủ tồn kho (còn ${product.so_luong_kho}, khách đặt ${quantity}).`)
+          err.clientMessage = err.message
+          throw err
+        }
+
+        const unitPrice = Number(product.gia_ban)
+        itemsTotal += unitPrice * quantity
+        resolvedItems.push({
+          id: product.id,
+          ten_san_pham: product.ten_san_pham,
+          quantity,
+          gia_ban: unitPrice,
+        })
       }
 
-      const unitPrice = Number(product.gia_ban)
-      itemsTotal += unitPrice * quantity
-      resolvedItems.push({
-        id: product.id,
-        ten_san_pham: product.ten_san_pham,
-        quantity,
-        gia_ban: unitPrice,
+      const totalAmount = itemsTotal + Number(shippingFee || 0)
+      const initialPaymentStatus = normalizedPayment === 'Chuyển khoản' ? 'Pending' : 'COD'
+
+      let code = generateOrderCode()
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const dup = await tx.donHang.findUnique({ where: { ma_don_hang: code }, select: { id: true } })
+        if (!dup) break
+        code = generateOrderCode()
+      }
+
+      const created = await tx.donHang.create({
+        data: {
+          ma_don_hang: code,
+          id_nguoi_dung: Number(userId),
+          tong_tien_hang: totalAmount,
+          dia_chi_giao_hang: finalAddress,
+          phuong_thuc_thanh_toan: normalizedPayment,
+          trang_thai_don_hang: initialStatus,
+          PaymentStatus: initialPaymentStatus,
+          ngay_dat: new Date()
+        }
       })
-    }
 
-    const totalAmount = itemsTotal + Number(shippingFee || 0)
+      for (const item of resolvedItems) {
+        await tx.chiTietDonHang.create({
+          data: {
+            id_don_hang: created.id,
+            id_san_pham: item.id,
+            so_luong: item.quantity,
+            gia_don_vi: item.gia_ban
+          }
+        })
+      }
 
-    const initialPaymentStatus = normalizedPayment === 'Chuyển khoản' ? 'Pending' : 'COD'
+      return created
+    })
 
-    const orderInsert = await query(
-      `INSERT INTO DonHang (id_nguoi_dung, tong_tien_hang, dia_chi_giao_hang, phuong_thuc_thanh_toan, trang_thai_don_hang, PaymentStatus, ngay_dat)
-       VALUES (@userId, @totalAmount, @address, @paymentMethod, @status, @paymentStatus, UTC_TIMESTAMP())`,
-      {
-        userId,
-        totalAmount,
-        address: finalAddress,
-        paymentMethod: normalizedPayment,
-        status: initialStatus,
-        paymentStatus: initialPaymentStatus,
-      },
-      conn
-    )
-
-    orderId = orderInsert.insertId
-
-    for (const item of resolvedItems) {
-      await query(
-        `UPDATE SanPham SET so_luong_kho = so_luong_kho - @quantity WHERE id = @productId`,
-        { productId: item.id, quantity: item.quantity },
-        conn
-      )
-      await query(
-        `INSERT INTO ChiTietDonHang (id_don_hang, id_san_pham, so_luong, gia_don_vi)
-         VALUES (@orderId, @productId, @quantity, @price)`,
-        {
-          orderId,
-          productId: item.id,
-          quantity: item.quantity,
-          price: item.gia_ban,
-        },
-        conn
-      )
-    }
-
-    await conn.commit()
-    transactionActive = false
-    conn.release()
+    orderId = txResult.id
+    maDonHang = txResult.ma_don_hang || `DH${String(orderId).padStart(3, '0')}`
 
     // Lưu địa chỉ mới nếu khách chưa từng lưu trước đó
     try {
@@ -357,6 +346,7 @@ async function createOrderFromChatbot({
       try {
         emailResult = await sendOrderConfirmationEmail({
           orderId,
+          maDonHang,
           toEmail: userEmail || '',
           customerName: finalName,
           customerPhone: finalPhone,
@@ -372,14 +362,14 @@ async function createOrderFromChatbot({
 
     try {
       const tieuDe = normalizedPayment === 'Chuyển khoản'
-        ? `Đơn hàng #${orderId} đang chờ thanh toán`
-        : 'Đặt hàng thành công'
+        ? `Đơn hàng ${maDonHang} đang chờ thanh toán`
+        : `Đặt hàng thành công (${maDonHang})`
       const ngayDuKienText = emailResult?.estimatedDeliveryDate
         ? ` Dự kiến giao hàng: ${emailResult.estimatedDeliveryDate}.`
         : ''
       const noiDung = normalizedPayment === 'Chuyển khoản'
-        ? `Đơn hàng #${orderId} đặt qua trợ lý AI đã được tạo.${ngayDuKienText} Vui lòng hoàn tất thanh toán chuyển khoản.`
-        : `Đơn hàng #${orderId} đặt qua trợ lý AI đã được tiếp nhận (${normalizedPayment}).${ngayDuKienText}`
+        ? `Đơn hàng ${maDonHang} đặt qua trợ lý AI đã được tạo.${ngayDuKienText} Vui lòng hoàn tất thanh toán chuyển khoản.`
+        : `Đơn hàng ${maDonHang} đặt qua trợ lý AI đã được tiếp nhận (${normalizedPayment}).${ngayDuKienText}`
 
       await query(
         `INSERT INTO ThongBao (id_nguoi_dung, tieu_de, noi_dung, loai, ngay_tao)
@@ -393,7 +383,7 @@ async function createOrderFromChatbot({
     if (normalizedPayment !== 'Chuyển khoản') {
       try {
         const maThu = 'TN' + String(Date.now()).slice(-6) + orderId
-        const moTaThu = `Đơn hàng #${orderId} - ${resolvedItems.map((i) => i.ten_san_pham).join(', ')}`
+        const moTaThu = `Đơn hàng ${maDonHang} (#${orderId}) - ${resolvedItems.map((i) => i.ten_san_pham).join(', ')}`
         await query(
           `INSERT INTO ThuChi (ma_giao_dich, loai, danh_muc, mo_ta, so_tien, ngay_giao_dich)
            VALUES (@ma, 'Thu', 'Bán hàng', @moTa, @soTien, UTC_DATE())`,
@@ -450,6 +440,7 @@ async function createOrderFromChatbot({
       success: true,
       order: {
         orderId,
+        ma_don_hang: maDonHang,
         status: initialStatus,
         paymentMethod: normalizedPayment,
         shippingFee: Number(shippingFee || 0),
@@ -464,10 +455,9 @@ async function createOrderFromChatbot({
       },
     }
   } catch (err) {
-    if (transactionActive) {
-      try { await conn.rollback() } catch {}
+    if (err.clientMessage) {
+      return { success: false, message: err.clientMessage }
     }
-    try { conn.release() } catch {}
     console.error('[Chatbot Order] Transaction error:', err.message)
     return { success: false, message: 'Lỗi hệ thống khi tạo đơn hàng!' }
   }

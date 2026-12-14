@@ -16,6 +16,7 @@ import Products from './pages/Products/Products'
 import ProductDetail from './pages/ProductDetail/ProductDetail'
 import Checkout from './pages/Checkout/Checkout'
 import MyOrders from './pages/MyOrders/MyOrders'
+import OrderTracking from './pages/OrderTracking/OrderTracking'
 import Profile from './pages/Profile/Profile'
 import Support from './pages/Support/Support'
 import AdminLayout from './pages/Admin/AdminLayout'
@@ -180,6 +181,7 @@ function App() {
             <Route path="/products/:id" element={<ProductDetail />} />
             <Route path="/checkout" element={<UserRoute><Checkout /></UserRoute>} />
             <Route path="/my-orders" element={<UserRoute><MyOrders /></UserRoute>} />
+            <Route path="/tra-cuu-don-hang" element={<OrderTracking />} />
             <Route path="/profile" element={<UserRoute><Profile /></UserRoute>} />
             <Route path="/ho-tro" element={<Support />} />
             <Route path="/about" element={<AboutUs />} />

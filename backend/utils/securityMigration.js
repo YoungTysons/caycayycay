@@ -31,6 +31,19 @@ async function ensureSecuritySchema() {
     await ensureColumn('NguoiDung', 'email_otp_expires', 'DATETIME NULL')
     await ensureColumn('NguoiDung', 'google_id', 'VARCHAR(128) NULL')
     await ensureColumn('DonHang', 'nhan_thong_bao_cham_soc', 'TINYINT(1) NOT NULL DEFAULT 0')
+    await ensureColumn('DonHang', 'ma_don_hang', 'VARCHAR(32) NULL UNIQUE')
+
+    // Backfill mã đơn hàng duy nhất (chữ + số) cho các đơn hàng cũ chưa có
+    await query(`
+      UPDATE DonHang
+      SET ma_don_hang = CONCAT(
+        'AE',
+        DATE_FORMAT(COALESCE(ngay_dat, NOW()), '%y%m%d'),
+        '-',
+        UPPER(LPAD(CONV(id * 7919 + 104729, 10, 36), 6, '0'))
+      )
+      WHERE ma_don_hang IS NULL OR ma_don_hang = ''
+    `)
 
     await query(`
       CREATE TABLE IF NOT EXISTS LichSuMatKhau (

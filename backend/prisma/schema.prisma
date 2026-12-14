@@ -1,0 +1,320 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model NguoiDung {
+  id                 Int               @id @default(autoincrement())
+  email              String            @unique @db.VarChar(255)
+  mat_khau_hash      String            @db.VarChar(255)
+  ho_ten             String            @db.VarChar(255)
+  so_dien_thoai      String?           @db.VarChar(20)
+  vai_tro            String?           @default("Khách hàng") @db.VarChar(50)
+  la_admin           Boolean?          @default(false)
+  anh_dai_dien       String?           @db.VarChar(500)
+  dang_hoat_dong     Boolean?          @default(true)
+  dia_chi            String?           @db.VarChar(500)
+  so_cccd            String?           @db.VarChar(20)
+  ngay_sinh          DateTime?         @db.Date
+  gioi_tinh          String?           @db.VarChar(10)
+  que_quan           String?           @db.VarChar(500)
+  ngay_tao           DateTime?         @default(now()) @db.DateTime(0)
+  ngay_doi_mat_khau  DateTime?         @default(now()) @db.DateTime(0)
+  two_factor_enabled Boolean           @default(false)
+  two_factor_method  String            @default("totp") @db.VarChar(20)
+  two_factor_secret  String?           @db.VarChar(128)
+  email_otp_hash     String?           @db.VarChar(128)
+  email_otp_expires  DateTime?         @db.DateTime(0)
+  google_id          String?           @db.VarChar(128)
+
+  dia_chi_list       DiaChiNguoiDung[]
+  don_hang_list      DonHang[]
+  bai_viet_list      BaiViet[]
+  danh_gia_list      DanhGia[]
+  thong_bao_list     ThongBao[]
+
+  @@map("NguoiDung")
+}
+
+model DiaChiNguoiDung {
+  id            Int       @id @default(autoincrement())
+  user_id       Int
+  ho_ten        String    @db.VarChar(255)
+  so_dien_thoai String    @db.VarChar(20)
+  dia_chi       String    @db.VarChar(500)
+  is_default    Boolean?  @default(false)
+  ngay_tao      DateTime? @default(now()) @db.DateTime(0)
+
+  nguoi_dung    NguoiDung @relation(fields: [user_id], references: [id], onDelete: Cascade, map: "FK_DiaChi_NguoiDung")
+
+  @@index([user_id], map: "FK_DiaChi_NguoiDung")
+  @@map("DiaChiNguoiDung")
+}
+
+model DanhMuc {
+  id            Int       @id @default(autoincrement())
+  ten_danh_muc  String    @db.VarChar(255)
+  duong_dan_seo String    @unique @db.VarChar(255)
+
+  san_pham_list SanPham[]
+
+  @@map("DanhMuc")
+}
+
+model SanPham {
+  id                 Int              @id @default(autoincrement())
+  ten_san_pham       String           @db.VarChar(255)
+  duong_dan_seo      String           @unique @db.VarChar(255)
+  ma_sku             String           @unique @db.VarChar(50)
+  id_danh_muc        Int?
+  gia_ban            Decimal          @db.Decimal(18, 2)
+  gia_cu             Decimal?         @db.Decimal(18, 2)
+  gia_nhap           Decimal?         @default(0.00) @db.Decimal(18, 2)
+  so_luong_kho       Int?             @default(0)
+  so_luong_toi_thieu Int?             @default(5)
+  trang_thai         String?          @default("Đang bán") @db.VarChar(50)
+  nhan_san_pham      String?          @db.VarChar(50)
+  chat_lieu_chau     String?          @db.VarChar(100)
+  don_vi             String?          @default("Chậu") @db.VarChar(50)
+  mo_ta              String?          @db.LongText
+  huong_dan_cham_soc String?          @db.LongText
+  diem_danh_gia_tb   Float?           @default(0)
+  tong_luot_danh_gia Int?             @default(0)
+  ngay_nhap_cuoi     DateTime?        @db.DateTime(0)
+  ngay_tao           DateTime?        @default(now()) @db.DateTime(0)
+  ngay_cap_nhat      DateTime?        @default(now()) @updatedAt @db.DateTime(0)
+
+  danh_muc           DanhMuc?         @relation(fields: [id_danh_muc], references: [id], map: "FK_SanPham_DanhMuc")
+  anh_san_pham_list  AnhSanPham[]
+  chi_tiet_don_hang  ChiTietDonHang[]
+  danh_gia_list      DanhGia[]
+
+  @@index([id_danh_muc, trang_thai], map: "IX_SanPham_DanhMuc")
+  @@map("SanPham")
+}
+
+model AnhSanPham {
+  id            Int      @id @default(autoincrement())
+  id_san_pham   Int
+  duong_dan_anh String   @db.VarChar(500)
+  la_anh_chinh  Boolean? @default(false)
+
+  san_pham      SanPham  @relation(fields: [id_san_pham], references: [id], onDelete: Cascade, map: "FK_AnhSanPham_SanPham")
+
+  @@index([id_san_pham, la_anh_chinh], map: "IX_AnhSanPham_SP")
+  @@map("AnhSanPham")
+}
+
+model DonHang {
+  id                     Int              @id @default(autoincrement())
+  ma_don_hang            String?          @unique @db.VarChar(32)
+  id_nguoi_dung          Int?
+  tong_tien_hang         Decimal          @db.Decimal(18, 2)
+  dia_chi_giao_hang      String           @db.VarChar(500)
+  phuong_thuc_thanh_toan String?          @default("COD") @db.VarChar(50)
+  trang_thai_don_hang    String?          @default("Chờ xác nhận") @db.VarChar(50)
+  PayOSOrderCode         BigInt?
+  PayOSCheckoutUrl       String?          @db.VarChar(500)
+  PayOSQrCode            String?          @db.LongText
+  PaymentStatus          String?          @db.VarChar(50)
+  PaymentDate            DateTime?        @db.DateTime(0)
+  nhan_thong_bao_cham_soc Boolean         @default(false)
+  ngay_dat               DateTime?        @default(now()) @db.DateTime(0)
+
+  nguoi_dung             NguoiDung?       @relation(fields: [id_nguoi_dung], references: [id], map: "FK_DonHang_NguoiDung")
+  chi_tiet_list          ChiTietDonHang[]
+
+  @@index([id_nguoi_dung, ngay_dat], map: "IX_DonHang_User")
+  @@map("DonHang")
+}
+
+model ChiTietDonHang {
+  id          Int     @id @default(autoincrement())
+  id_don_hang Int
+  id_san_pham Int
+  so_luong    Int
+  gia_don_vi  Decimal @db.Decimal(18, 2)
+
+  don_hang    DonHang @relation(fields: [id_don_hang], references: [id], onDelete: Cascade, map: "FK_CTDH_DonHang")
+  san_pham    SanPham @relation(fields: [id_san_pham], references: [id], map: "FK_CTDH_SanPham")
+
+  @@index([id_don_hang], map: "IX_CTDH_DonHang")
+  @@index([id_san_pham], map: "FK_CTDH_SanPham")
+  @@map("ChiTietDonHang")
+}
+
+model DanhMucBlog {
+  id            Int       @id @default(autoincrement())
+  ten           String    @db.VarChar(255)
+
+  bai_viet_list BaiViet[]
+
+  @@map("DanhMucBlog")
+}
+
+model BaiViet {
+  id            Int          @id @default(autoincrement())
+  ma_bai_viet   String?      @unique @db.VarChar(50)
+  tieu_de       String       @db.VarChar(500)
+  duong_dan_seo String       @unique @db.VarChar(500)
+  id_danh_muc   Int?
+  id_tac_gia    Int?
+  tom_tat       String?      @db.LongText
+  noi_dung      String?      @db.LongText
+  anh_bia       String?      @db.VarChar(500)
+  trang_thai    String?      @default("Bản nháp") @db.VarChar(50)
+  ngay_tao      DateTime?    @default(now()) @db.DateTime(0)
+  ngay_cap_nhat DateTime?    @default(now()) @updatedAt @db.DateTime(0)
+
+  danh_muc_blog DanhMucBlog? @relation(fields: [id_danh_muc], references: [id], map: "FK_BaiViet_DanhMucBlog")
+  tac_gia       NguoiDung?   @relation(fields: [id_tac_gia], references: [id], map: "FK_BaiViet_NguoiDung")
+
+  @@index([id_danh_muc], map: "FK_BaiViet_DanhMucBlog")
+  @@index([id_tac_gia], map: "FK_BaiViet_NguoiDung")
+  @@map("BaiViet")
+}
+
+model DanhGia {
+  id            Int       @id @default(autoincrement())
+  id_san_pham   Int
+  id_nguoi_dung Int
+  so_sao        Int?
+  noi_dung      String?   @db.LongText
+  ngay_viet     DateTime? @default(now()) @db.DateTime(0)
+
+  san_pham      SanPham   @relation(fields: [id_san_pham], references: [id], onDelete: Cascade, map: "FK_DanhGia_SanPham")
+  nguoi_dung    NguoiDung @relation(fields: [id_nguoi_dung], references: [id], map: "FK_DanhGia_NguoiDung")
+
+  @@index([id_san_pham], map: "IX_DanhGia_SP")
+  @@index([id_nguoi_dung], map: "FK_DanhGia_NguoiDung")
+  @@map("DanhGia")
+}
+
+model PhanHoiKhachHang {
+  id             Int       @id @default(autoincrement())
+  ho_ten         String    @db.VarChar(255)
+  email          String    @db.VarChar(255)
+  tin_nhan       String    @db.LongText
+  so_sao         Int?      @default(5)
+  ngay_gui       DateTime? @default(now()) @db.DateTime(0)
+  trang_thai     String?   @default("Chờ phản hồi") @db.VarChar(50)
+  phan_hoi_admin String?   @db.LongText
+  ngay_phan_hoi  DateTime? @db.DateTime(0)
+
+  @@map("PhanHoiKhachHang")
+}
+
+model ThongBao {
+  id            Int       @id @default(autoincrement())
+  id_nguoi_dung Int
+  tieu_de       String    @db.VarChar(255)
+  noi_dung      String    @db.LongText
+  loai          String?   @default("HeThong") @db.VarChar(50)
+  da_doc        Boolean?  @default(false)
+  ngay_tao      DateTime? @default(now()) @db.DateTime(0)
+
+  nguoi_dung    NguoiDung @relation(fields: [id_nguoi_dung], references: [id], onDelete: Cascade, map: "FK_ThongBao_NguoiDung")
+
+  @@index([id_nguoi_dung, da_doc, ngay_tao], map: "IX_ThongBao_User")
+  @@map("ThongBao")
+}
+
+model Vouchers {
+  id                         Int       @id @default(autoincrement())
+  ma_voucher                 String    @unique @db.VarChar(50)
+  mo_ta                      String?   @db.VarChar(255)
+  loai_giam_gia              String?   @default("PhanTram") @db.VarChar(50)
+  gia_tri                    Decimal   @db.Decimal(18, 2)
+  gia_tri_don_hang_toi_thieu Decimal?  @default(0.00) @db.Decimal(18, 2)
+  giam_toi_da                Decimal?  @db.Decimal(18, 2)
+  so_luong                   Int?      @default(0)
+  ngay_bat_dau               DateTime? @default(now()) @db.DateTime(0)
+  ngay_ket_thuc              DateTime? @db.DateTime(0)
+  trang_thai                 Boolean?  @default(true)
+
+  @@map("Vouchers")
+}
+
+model ChuyenGia {
+  id          Int     @id @default(autoincrement())
+  ho_ten      String  @db.VarChar(255)
+  vai_tro     String? @db.VarChar(100)
+  hinh_anh    String? @db.VarChar(500)
+  mo_ta       String? @db.LongText
+  kinh_nghiem String? @db.VarChar(100)
+  chuyen_mon  String? @db.VarChar(255)
+  email       String? @db.VarChar(255)
+  social_fb   String? @db.VarChar(255)
+  social_ig   String? @db.VarChar(255)
+
+  @@map("ChuyenGia")
+}
+
+model TaiKhoanThuHuong {
+  id            Int      @id @default(autoincrement())
+  ten_ngan_hang String   @db.VarChar(255)
+  so_tai_khoan  String   @db.VarChar(50)
+  chu_tai_khoan String   @db.VarChar(255)
+  is_mac_dinh   Boolean? @default(false)
+  trang_thai    Boolean? @default(true)
+
+  @@map("TaiKhoanThuHuong")
+}
+
+model ThuChi {
+  id             Int       @id @default(autoincrement())
+  ma_giao_dich   String    @unique @db.VarChar(50)
+  loai           String    @db.VarChar(50)
+  danh_muc       String?   @default("Khác") @db.VarChar(100)
+  mo_ta          String    @db.VarChar(255)
+  so_tien        Decimal   @db.Decimal(18, 2)
+  ngay_giao_dich DateTime  @db.Date
+  ghi_chu        String?   @db.LongText
+  ngay_tao       DateTime? @default(now()) @db.DateTime(0)
+
+  @@index([ngay_giao_dich, loai], map: "IX_ThuChi_Ngay")
+  @@map("ThuChi")
+}
+
+model LichSuMatKhau {
+  id            Int      @id @default(autoincrement())
+  id_nguoi_dung Int
+  mat_khau_hash String   @db.VarChar(255)
+  ngay_tao      DateTime @default(now()) @db.DateTime(0)
+
+  @@index([id_nguoi_dung, ngay_tao], map: "idx_user_pw_history")
+  @@map("LichSuMatKhau")
+}
+
+model NhatKyHeThong {
+  id            Int      @id @default(autoincrement())
+  id_nguoi_dung Int?
+  email         String?  @db.VarChar(255)
+  vai_tro       String?  @db.VarChar(100)
+  hanh_dong     String   @db.VarChar(120)
+  doi_tuong     String?  @db.VarChar(120)
+  chi_tiet      String?  @db.Text
+  ip_address    String?  @db.VarChar(64)
+  ngay_tao      DateTime @default(now()) @db.DateTime(0)
+
+  @@index([ngay_tao], map: "idx_audit_time")
+  @@index([id_nguoi_dung], map: "idx_audit_user")
+  @@map("NhatKyHeThong")
+}
+
+model EmailOtpCodes {
+  id         Int      @id @default(autoincrement())
+  email      String   @db.VarChar(255)
+  purpose    String   @db.VarChar(40)
+  otp_hash   String   @db.VarChar(128)
+  expires_at DateTime @db.DateTime(0)
+  used       Boolean  @default(false)
+  created_at DateTime @default(now()) @db.DateTime(0)
+
+  @@index([email, purpose, expires_at], map: "idx_email_purpose")
+  @@map("EmailOtpCodes")
+}

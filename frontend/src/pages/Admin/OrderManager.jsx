@@ -39,7 +39,7 @@ function OrderManager() {
     fetch(`${API}/api/don-hang`)
       .then(r => r.json())
       .then(data => setOrders(data.map(d => ({
-        OrderID: `DH${String(d.id).padStart(3, '0')}`,
+        OrderID: d.ma_don_hang || `DH${String(d.id).padStart(3, '0')}`,
         CustomerName: d.ten_khach,
         Phone: d.so_dien_thoai || '—',
         Email: d.email || '',

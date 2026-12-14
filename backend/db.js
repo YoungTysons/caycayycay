@@ -1,43 +1,30 @@
-const mysql = require('mysql2/promise')
+const { PrismaClient } = require('@prisma/client')
 require('dotenv').config()
 
-const poolConfig = {
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: parseInt(process.env.DB_PORT, 10) || 3306,
-  database: process.env.DB_NAME || 'AetherPlant',
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD ?? '',
-  charset: 'utf8mb4',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 50,
-  connectTimeout: 10000,
-  decimalNumbers: true,
-}
-
-if (process.env.DB_SSL === 'true') {
-  poolConfig.ssl = {
-    minVersion: 'TLSv1.2',
-    rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false',
+function buildDatabaseUrl() {
+  if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim()) {
+    return process.env.DATABASE_URL.trim()
   }
+  const host = process.env.DB_HOST || '127.0.0.1'
+  const port = process.env.DB_PORT || '3306'
+  const db = process.env.DB_NAME || 'AetherPlant'
+  const user = encodeURIComponent(process.env.DB_USER || 'root')
+  const pass = process.env.DB_PASSWORD ? `:${encodeURIComponent(process.env.DB_PASSWORD)}` : ''
+  const ssl = process.env.DB_SSL === 'true' ? '?sslaccept=strict' : ''
+  return `mysql://${user}${pass}@${host}:${port}/${db}${ssl}`
 }
 
-let pool = null
-
-async function getPool() {
-  if (!pool) {
-    pool = mysql.createPool(poolConfig)
-    const conn = await pool.getConnection()
-    conn.release()
-    console.log('✅ Kết nối MySQL thành công:', poolConfig.database)
-  }
-  return pool
+const databaseUrl = buildDatabaseUrl()
+if (!process.env.DATABASE_URL) {
+  process.env.DATABASE_URL = databaseUrl
 }
 
-/**
- * Chuyển đổi câu SQL có tham số đặt tên (@param) sang ? + mảng giá trị cho mysql2.
- * Bỏ qua ký tự @ nằm bên trong chuỗi nháy đơn '...'.
- */
+const prisma = new PrismaClient({
+  datasources: {
+    db: { url: databaseUrl },
+  },
+})
+
 function prepareNamedSql(sqlString, params = {}) {
   const values = []
   let out = ''
@@ -77,24 +64,25 @@ function prepareNamedSql(sqlString, params = {}) {
   return { sql: out, values }
 }
 
-async function query(sqlString, params = {}, conn = null) {
-  const executor = conn || (await getPool())
+async function query(sqlString, params = {}) {
   const { sql: preparedSql, values } = prepareNamedSql(sqlString, params)
-  const [rows] = await executor.query(preparedSql, values)
+  const trimmed = preparedSql.trim().toUpperCase()
+  const isSelect = trimmed.startsWith('SELECT') || trimmed.startsWith('WITH') || trimmed.startsWith('SHOW')
 
-  if (Array.isArray(rows)) {
-    return {
-      recordset: rows,
-      rowsAffected: [rows.length],
-      insertId: null,
-    }
+  if (isSelect) {
+    const rows = await prisma.$queryRawUnsafe(preparedSql, ...values)
+    const normalized = rows.map((row) => {
+      const out = {}
+      for (const [k, v] of Object.entries(row)) {
+        out[k] = typeof v === 'bigint' ? Number(v) : v
+      }
+      return out
+    })
+    return { recordset: normalized, rowsAffected: [normalized.length], insertId: null }
   }
 
-  return {
-    recordset: [],
-    rowsAffected: [rows.affectedRows ?? 0],
-    insertId: rows.insertId ?? null,
-  }
+  const affected = await prisma.$executeRawUnsafe(preparedSql, ...values)
+  return { recordset: [], rowsAffected: [Number(affected) || 0], insertId: null }
 }
 
-module.exports = { getPool, query, prepareNamedSql }
+module.exports = { prisma, query, buildDatabaseUrl }

@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useCart } from '../../context/CartContext'
 import { API_BASE } from '../../config'
 import { formatVND, getImageUrl } from '../../utils/format'
+import { validateShippingAddress } from '../../utils/addressValidator'
 import { showToast } from '../../components/Toast/Toast'
 import { showConfirm } from '../../components/ConfirmModal/ConfirmModal'
 import Icon from '../../components/Icon/Icon'
@@ -40,6 +41,8 @@ function Checkout() {
   const [showQRModal, setShowQRModal] = useState(false)
   const [timeLeft, setTimeLeft] = useState(180)
   const [paymentOrderId, setPaymentOrderId] = useState(null)
+  const [paymentOrderCode, setPaymentOrderCode] = useState('')
+  const [addressError, setAddressError] = useState('')
   const [bankInfo, setBankInfo] = useState(null)
 
   const [newAddr, setNewAddr] = useState({
@@ -119,10 +122,12 @@ function Checkout() {
       })
       const data = await res.json()
 
+      const rawUserAddr = data.user?.dia_chi || ''
+      const userAddrCheck = validateShippingAddress(rawUserAddr)
       const fallback = {
         ho_ten: data.user?.ho_ten || currentUser?.ho_ten || '',
         so_dien_thoai: data.user?.so_dien_thoai || currentUser?.so_dien_thoai || '',
-        dia_chi: data.user?.dia_chi || '',
+        dia_chi: userAddrCheck.valid ? userAddrCheck.normalized : '',
       }
       setSelectedAddress(fallback)
       setAllAddresses(Array.isArray(data.addresses) && data.addresses.length > 0 ? data.addresses : [fallback])
@@ -356,6 +361,15 @@ function Checkout() {
       return
     }
 
+    const addrCheck = validateShippingAddress(resolvedAddress)
+    if (!addrCheck.valid) {
+      setAddressError(addrCheck.message)
+      showToast(addrCheck.message, 'error')
+      return
+    }
+    setAddressError('')
+    setCustomerAddress(addrCheck.normalized)
+
     setLoading(true)
 
     const orderData = {
@@ -363,7 +377,7 @@ function Checkout() {
       totalAmount: finalTotal,
       ho_ten: customerName.trim(),
       so_dien_thoai: customerPhone.trim(),
-      dia_chi: resolvedAddress,
+      dia_chi: addrCheck.normalized,
       phuong_thuc_thanh_toan: paymentMethod,
       nhan_thong_bao_cham_soc: enableCareAlerts,
     }
@@ -392,6 +406,7 @@ function Checkout() {
 
             if (payosRes.ok) {
               setPaymentOrderId(data.orderId)
+              setPaymentOrderCode(data.ma_don_hang || `#${data.orderId}`)
               setBankInfo(payosData)
               setTimeLeft(600)
               setShowQRModal(true)
@@ -408,7 +423,8 @@ function Checkout() {
           const deliveryInfo = emailInfo?.estimatedDeliveryDate
             ? ` Dự kiến giao: ${emailInfo.estimatedDeliveryDate}. Đã gửi Gmail xác nhận tới ${emailInfo.email || 'email của bạn'}.`
             : ''
-          showToast(`Đặt hàng thành công!${deliveryInfo}`)
+          const orderCodeStr = data.ma_don_hang ? ` Mã đơn: ${data.ma_don_hang}.` : ''
+          showToast(`Đặt hàng thành công!${orderCodeStr}${deliveryInfo}`)
           clearCart()
           navigate('/my-orders')
         }
@@ -643,10 +659,31 @@ function Checkout() {
                     type="text"
                     required
                     value={customerAddress}
-                    onChange={(e) => setCustomerAddress(e.target.value)}
-                    placeholder="Số nhà, tên đường, phường/xã, quận/huyện..."
-                    className="rounded-[8px] border border-outline-variant bg-surface text-body-md text-on-surface px-3.5 py-2.5 focus:border-primary focus:ring-primary"
+                    onChange={(e) => {
+                      setCustomerAddress(e.target.value)
+                      if (addressError) setAddressError('')
+                    }}
+                    onBlur={(e) => {
+                      const val = e.target.value
+                      if (!val.trim()) return
+                      const check = validateShippingAddress(val)
+                      setCustomerAddress(check.normalized)
+                      setAddressError(check.valid ? '' : check.message)
+                    }}
+                    placeholder="Số nhà/tên đường, Phường/Xã, Quận/Huyện, Tỉnh/TP"
+                    className={`rounded-[8px] border bg-surface text-body-md text-on-surface px-3.5 py-2.5 focus:ring-primary ${
+                      addressError
+                        ? 'border-red-500 focus:border-red-500'
+                        : 'border-outline-variant focus:border-primary'
+                    }`}
                   />
+                  {addressError ? (
+                    <span className="text-xs text-red-600">{addressError}</span>
+                  ) : (
+                    <span className="text-xs text-on-surface-variant">
+                      Định dạng chuẩn: Số nhà/tên đường, Phường/Xã, Quận/Huyện, Tỉnh/TP (VD: 123 Hoàng Quốc Việt, Cầu Giấy, Hà Nội)
+                    </span>
+                  )}
                 </div>
 
                 <div className="sm:col-span-2 flex flex-col gap-1.5">
@@ -1236,7 +1273,7 @@ function Checkout() {
             </button>
 
             <h3 className="font-headline text-headline-md text-primary">
-              Thanh toán đơn hàng #{paymentOrderId}
+              Thanh toán đơn hàng {paymentOrderCode || `#${paymentOrderId}`}
             </h3>
 
             <div className="px-4 py-2 rounded-full bg-tertiary-container text-on-tertiary-container font-label text-label-lg w-fit mx-auto tabular-nums">
@@ -1274,7 +1311,7 @@ function Checkout() {
               </div>
               <div className="flex justify-between">
                 <span className="text-on-surface-variant">Nội dung:</span>
-                <strong className="font-mono">AetherOrder {paymentOrderId}</strong>
+                <strong className="font-mono">Aether {paymentOrderCode || paymentOrderId}</strong>
               </div>
             </div>
 

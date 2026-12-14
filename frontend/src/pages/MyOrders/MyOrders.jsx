@@ -175,10 +175,30 @@ function MyOrders() {
               return (
                 <div key={order.id} className="order-card-v3">
                   <div className="order-id-section">
-                    <span className="order-tag">Đơn hàng #{order.id.toString().padStart(3, '0')}</span>
-                    <span className={`status-pill ${order.trang_thai_don_hang.replace(/\s+/g, '-').toLowerCase()}`}>
-                      {order.trang_thai_don_hang}
+                    <span className="order-tag" style={{ fontFamily: 'monospace' }}>
+                      {order.ma_don_hang || `Đơn hàng #${order.id.toString().padStart(3, '0')}`}
                     </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/tra-cuu-don-hang?code=${encodeURIComponent(order.ma_don_hang || order.id)}`)}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          border: '1px solid #cbd5e1',
+                          background: '#ffffff',
+                          color: '#1B4332',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Theo dõi / Đổi trả
+                      </button>
+                      <span className={`status-pill ${order.trang_thai_don_hang.replace(/\s+/g, '-').toLowerCase()}`}>
+                        {order.trang_thai_don_hang}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="order-details-grid">

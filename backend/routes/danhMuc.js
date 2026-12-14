@@ -1,22 +1,24 @@
 const express = require('express')
 const router = express.Router()
-const { query } = require('../db')
+const { prisma } = require('../db')
 
 // GET /api/danh-muc - Lấy danh sách danh mục và số lượng sản phẩm mỗi loại
 router.get('/', async (req, res) => {
   try {
-    const result = await query(`
-      SELECT 
-        d.id, 
-        d.ten_danh_muc, 
-        d.duong_dan_seo,
-        COUNT(s.id) AS so_luong_sp
-      FROM DanhMuc d
-      LEFT JOIN SanPham s ON d.id = s.id_danh_muc
-      GROUP BY d.id, d.ten_danh_muc, d.duong_dan_seo
-      ORDER BY d.id ASC
-    `)
-    res.json(result.recordset)
+    const categories = await prisma.danhMuc.findMany({
+      include: {
+        _count: { select: { san_pham_list: true } },
+      },
+      orderBy: { id: 'asc' },
+    })
+
+    const result = categories.map((c) => ({
+      id: c.id,
+      ten_danh_muc: c.ten_danh_muc,
+      duong_dan_seo: c.duong_dan_seo,
+      so_luong_sp: c._count.san_pham_list,
+    }))
+    res.json(result)
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Lỗi lấy danh sách danh mục' })

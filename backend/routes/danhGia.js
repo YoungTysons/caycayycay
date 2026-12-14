@@ -1,21 +1,30 @@
 const express = require('express')
 const router = express.Router()
-const { query } = require('../db')
+const { prisma } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
 
 // GET /api/danh-gia - Lấy tất cả đánh giá (Admin)
 router.get('/', async (req, res) => {
   try {
-    const result = await query(`
-      SELECT dg.id, dg.so_sao, dg.noi_dung, dg.ngay_viet,
-             n.ho_ten AS ten_khach, n.vai_tro,
-             sp.ten_san_pham
-      FROM DanhGia dg
-      INNER JOIN NguoiDung n ON dg.id_nguoi_dung = n.id
-      INNER JOIN SanPham sp ON dg.id_san_pham = sp.id
-      ORDER BY dg.ngay_viet DESC
-    `)
-    res.json(result.recordset)
+    const reviews = await prisma.danhGia.findMany({
+      include: {
+        nguoi_dung: { select: { ho_ten: true, vai_tro: true } },
+        san_pham: { select: { ten_san_pham: true } },
+      },
+      orderBy: { ngay_viet: 'desc' },
+    })
+
+    res.json(
+      reviews.map((dg) => ({
+        id: dg.id,
+        so_sao: dg.so_sao,
+        noi_dung: dg.noi_dung,
+        ngay_viet: dg.ngay_viet,
+        ten_khach: dg.nguoi_dung.ho_ten,
+        vai_tro: dg.nguoi_dung.vai_tro,
+        ten_san_pham: dg.san_pham.ten_san_pham,
+      }))
+    )
   } catch (err) {
     res.status(500).json({ error: 'Lỗi lấy đánh giá' })
   }
@@ -24,7 +33,7 @@ router.get('/', async (req, res) => {
 // DELETE /api/danh-gia/:id - Xóa đánh giá (Admin)
 router.delete('/:id', verifyToken, requireAdmin, async (req, res) => {
   try {
-    await query(`DELETE FROM DanhGia WHERE id = @id`, { id: req.params.id })
+    await prisma.danhGia.delete({ where: { id: parseInt(req.params.id, 10) } })
     res.json({ message: 'Đã xóa đánh giá!' })
   } catch (err) {
     res.status(500).json({ error: 'Lỗi xóa đánh giá' })
@@ -34,14 +43,26 @@ router.delete('/:id', verifyToken, requireAdmin, async (req, res) => {
 // GET /api/danh-gia/:id_san_pham - Lấy đánh giá của 1 sản phẩm
 router.get('/:id_san_pham', async (req, res) => {
   try {
-    const result = await query(`
-      SELECT dg.*, n.ho_ten, n.anh_dai_dien
-      FROM DanhGia dg
-      INNER JOIN NguoiDung n ON dg.id_nguoi_dung = n.id
-      WHERE dg.id_san_pham = @id
-      ORDER BY dg.ngay_viet DESC
-    `, { id: req.params.id_san_pham })
-    res.json(result.recordset)
+    const reviews = await prisma.danhGia.findMany({
+      where: { id_san_pham: parseInt(req.params.id_san_pham, 10) },
+      include: {
+        nguoi_dung: { select: { ho_ten: true, anh_dai_dien: true } },
+      },
+      orderBy: { ngay_viet: 'desc' },
+    })
+
+    res.json(
+      reviews.map((dg) => ({
+        id: dg.id,
+        id_san_pham: dg.id_san_pham,
+        id_nguoi_dung: dg.id_nguoi_dung,
+        so_sao: dg.so_sao,
+        noi_dung: dg.noi_dung,
+        ngay_viet: dg.ngay_viet,
+        ho_ten: dg.nguoi_dung.ho_ten,
+        anh_dai_dien: dg.nguoi_dung.anh_dai_dien,
+      }))
+    )
   } catch (err) {
     res.status(500).json({ error: 'Lỗi lấy đánh giá' })
   }
@@ -50,20 +71,33 @@ router.get('/:id_san_pham', async (req, res) => {
 // POST /api/danh-gia - Gửi đánh giá (bắt buộc đăng nhập, lấy user từ token)
 router.post('/', verifyToken, async (req, res) => {
   const { id_san_pham, so_sao, noi_dung } = req.body
-  const id_nguoi_dung = req.user.id
-  try {
-    await query(`
-      INSERT INTO DanhGia (id_san_pham, id_nguoi_dung, so_sao, noi_dung)
-      VALUES (@id_san_pham, @id_nguoi_dung, @so_sao, @noi_dung)
-    `, { id_san_pham, id_nguoi_dung, so_sao, noi_dung: noi_dung || '' })
+  const idSanPham = parseInt(id_san_pham, 10)
+  const idNguoiDung = req.user.id
 
-    // Cập nhật điểm trung bình
-    await query(`
-      UPDATE SanPham SET
-        diem_danh_gia_tb = (SELECT ROUND(AVG(so_sao), 2) FROM DanhGia WHERE id_san_pham = @id),
-        tong_luot_danh_gia = (SELECT COUNT(*) FROM DanhGia WHERE id_san_pham = @id)
-      WHERE id = @id
-    `, { id: id_san_pham })
+  try {
+    await prisma.danhGia.create({
+      data: {
+        id_san_pham: idSanPham,
+        id_nguoi_dung: idNguoiDung,
+        so_sao: parseInt(so_sao, 10),
+        noi_dung: noi_dung || '',
+      },
+    })
+
+    const stats = await prisma.danhGia.aggregate({
+      where: { id_san_pham: idSanPham },
+      _avg: { so_sao: true },
+      _count: { _all: true },
+    })
+
+    await prisma.sanPham.update({
+      where: { id: idSanPham },
+      data: {
+        diem_danh_gia_tb: stats._avg.so_sao ? Number(stats._avg.so_sao.toFixed(2)) : 0,
+        tong_luot_danh_gia: stats._count._all,
+      },
+    })
+
     res.status(201).json({ message: 'Cảm ơn bạn đã đánh giá!' })
   } catch (err) {
     res.status(500).json({ error: 'Lỗi gửi đánh giá' })

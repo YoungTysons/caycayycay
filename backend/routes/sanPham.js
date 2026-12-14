@@ -1,36 +1,66 @@
 const express = require('express')
 const router = express.Router()
-const { query } = require('../db')
+const { prisma } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
-const { logAudit } = require('../utils/auditLogger')
 
-// GET /api/san-pham - Lấy tất cả sản phẩm (bao gồm mọi trạng thái cho Admin)
+function formatProduct(s, soldMap = null) {
+  return {
+    id: s.id,
+    ten_san_pham: s.ten_san_pham,
+    duong_dan_seo: s.duong_dan_seo,
+    ma_sku: s.ma_sku,
+    id_danh_muc: s.id_danh_muc,
+    chat_lieu_chau: s.chat_lieu_chau,
+    don_vi: s.don_vi,
+    nhan_san_pham: s.nhan_san_pham,
+    gia_ban: Number(s.gia_ban),
+    gia_cu: s.gia_cu !== null && s.gia_cu !== undefined ? Number(s.gia_cu) : null,
+    gia_nhap: s.gia_nhap !== null && s.gia_nhap !== undefined ? Number(s.gia_nhap) : 0,
+    so_luong_kho: s.so_luong_kho,
+    so_luong_toi_thieu: s.so_luong_toi_thieu,
+    trang_thai: s.trang_thai,
+    diem_danh_gia_tb: s.diem_danh_gia_tb,
+    tong_luot_danh_gia: s.tong_luot_danh_gia,
+    mo_ta: s.mo_ta,
+    huong_dan_cham_soc: s.huong_dan_cham_soc,
+    ngay_tao: s.ngay_tao,
+    ngay_cap_nhat: s.ngay_cap_nhat,
+    category: s.danh_muc?.ten_danh_muc || null,
+    anh_bia: s.anh_san_pham_list?.[0]?.duong_dan_anh || null,
+    ...(soldMap ? { da_ban: soldMap.get(s.id) || 0 } : {}),
+  }
+}
+
+// GET /api/san-pham - Lấy tất cả sản phẩm
 router.get('/', async (req, res) => {
-  const { admin } = req.query // /api/san-pham?admin=1 để lấy cả ẩn/hết hàng
+  const { admin } = req.query
   try {
-    const whereClause = admin ? '' : `WHERE s.trang_thai NOT IN ('Ẩn', 'Hết hàng')`
-    const result = await query(`
-      SELECT 
-        s.id, s.ten_san_pham, s.duong_dan_seo, s.ma_sku,
-        s.chat_lieu_chau, s.don_vi, s.nhan_san_pham,
-        s.gia_ban, s.gia_cu, s.gia_nhap,
-        s.so_luong_kho, s.so_luong_toi_thieu, s.trang_thai,
-        s.diem_danh_gia_tb, s.tong_luot_danh_gia,
-        s.mo_ta, s.huong_dan_cham_soc,
-        s.ngay_tao, s.ngay_cap_nhat,
-        d.ten_danh_muc AS category,
-        (SELECT duong_dan_anh FROM AnhSanPham 
-         WHERE id_san_pham = s.id AND la_anh_chinh = 1 LIMIT 1) AS anh_bia,
-        (SELECT IFNULL(SUM(ct.so_luong), 0) 
-         FROM ChiTietDonHang ct
-         JOIN DonHang dh ON ct.id_don_hang = dh.id
-         WHERE ct.id_san_pham = s.id AND dh.trang_thai_don_hang = 'Đã giao') AS da_ban
-      FROM SanPham s
-      LEFT JOIN DanhMuc d ON s.id_danh_muc = d.id
-      ${whereClause}
-      ORDER BY s.id DESC
-    `)
-    res.json(result.recordset)
+    const where = admin ? {} : { trang_thai: { notIn: ['Ẩn', 'Hết hàng'] } }
+    const [products, deliveredItems] = await Promise.all([
+      prisma.sanPham.findMany({
+        where,
+        include: {
+          danh_muc: { select: { ten_danh_muc: true } },
+          anh_san_pham_list: {
+            where: { la_anh_chinh: true },
+            take: 1,
+            select: { duong_dan_anh: true },
+          },
+        },
+        orderBy: { id: 'desc' },
+      }),
+      prisma.chiTietDonHang.findMany({
+        where: { don_hang: { trang_thai_don_hang: 'Đã giao' } },
+        select: { id_san_pham: true, so_luong: true },
+      }),
+    ])
+
+    const soldMap = new Map()
+    for (const item of deliveredItems) {
+      soldMap.set(item.id_san_pham, (soldMap.get(item.id_san_pham) || 0) + item.so_luong)
+    }
+
+    res.json(products.map((s) => formatProduct(s, soldMap)))
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Lỗi lấy danh sách sản phẩm' })
@@ -40,27 +70,42 @@ router.get('/', async (req, res) => {
 // GET /api/san-pham/top-rated - Lấy 2 sản phẩm có đánh giá cao nhất
 router.get('/top-rated', async (req, res) => {
   try {
-    const result = await query(`
-      SELECT
-        s.id, s.ten_san_pham, s.duong_dan_seo, s.gia_ban, s.diem_danh_gia_tb,
-        (SELECT duong_dan_anh FROM AnhSanPham 
-         WHERE id_san_pham = s.id AND la_anh_chinh = 1 LIMIT 1) AS anh_bia
-      FROM SanPham s
-      WHERE s.trang_thai NOT IN ('Ẩn', 'Hết hàng')
-      ORDER BY s.diem_danh_gia_tb DESC, s.tong_luot_danh_gia DESC
-      LIMIT 2
-    `)
-    res.json(result.recordset)
+    const products = await prisma.sanPham.findMany({
+      where: { trang_thai: { notIn: ['Ẩn', 'Hết hàng'] } },
+      select: {
+        id: true,
+        ten_san_pham: true,
+        duong_dan_seo: true,
+        gia_ban: true,
+        diem_danh_gia_tb: true,
+        anh_san_pham_list: {
+          where: { la_anh_chinh: true },
+          take: 1,
+          select: { duong_dan_anh: true },
+        },
+      },
+      orderBy: [{ diem_danh_gia_tb: 'desc' }, { tong_luot_danh_gia: 'desc' }],
+      take: 2,
+    })
+
+    res.json(
+      products.map((s) => ({
+        id: s.id,
+        ten_san_pham: s.ten_san_pham,
+        duong_dan_seo: s.duong_dan_seo,
+        gia_ban: Number(s.gia_ban),
+        diem_danh_gia_tb: s.diem_danh_gia_tb,
+        anh_bia: s.anh_san_pham_list[0]?.duong_dan_anh || null,
+      }))
+    )
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: 'Lỗi lấy sản phẩm nổi bật' })
   }
 })
 
-// GET /api/san-pham/search - Tìm kiếm sản phẩm thông minh (BigData)
-// Hàm loại bỏ dấu tiếng Việt để so khớp không dấu
 function removeVietnameseTones(str) {
-  if (!str) return '';
+  if (!str) return ''
   return str
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -68,331 +113,318 @@ function removeVietnameseTones(str) {
     .replace(/Đ/g, 'd')
     .toLowerCase()
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
 }
 
-// Hàm tính khoảng cách Levenshtein giữa 2 từ để phát hiện lỗi gõ sai (typo)
 function levenshteinDistance(a, b) {
-  const matrix = [];
-  for (let i = 0; i <= b.length; i++) matrix[i] = [i];
-  for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+  const matrix = []
+  for (let i = 0; i <= b.length; i++) matrix[i] = [i]
+  for (let j = 0; j <= a.length; j++) matrix[0][j] = j
 
   for (let i = 1; i <= b.length; i++) {
     for (let j = 1; j <= a.length; j++) {
       if (b.charAt(i - 1) === a.charAt(j - 1)) {
-        matrix[i][j] = matrix[i - 1][j - 1];
+        matrix[i][j] = matrix[i - 1][j - 1]
       } else {
         matrix[i][j] = Math.min(
-          matrix[i - 1][j - 1] + 1, // thay thế
-          matrix[i][j - 1] + 1,     // thêm
-          matrix[i - 1][j] + 1      // xoá
-        );
+          matrix[i - 1][j - 1] + 1,
+          matrix[i][j - 1] + 1,
+          matrix[i - 1][j] + 1
+        )
       }
     }
   }
-  return matrix[b.length][a.length];
+  return matrix[b.length][a.length]
 }
 
-// Tính điểm trùng khớp thông minh (Higher score = Better match)
 function calculateMatchScore(productName, categoryName, queryText) {
-  const cleanName = removeVietnameseTones(productName);
-  const cleanCategory = removeVietnameseTones(categoryName || '');
-  const cleanQuery = removeVietnameseTones(queryText);
+  const cleanName = removeVietnameseTones(productName)
+  const cleanCategory = removeVietnameseTones(categoryName || '')
+  const cleanQuery = removeVietnameseTones(queryText)
 
-  // 1. Khớp hoàn toàn tên sản phẩm
-  if (cleanName === cleanQuery) return 100;
+  if (cleanName === cleanQuery) return 100
+  if (cleanName.startsWith(cleanQuery)) return 90 - (cleanName.length - cleanQuery.length)
+  if (cleanName.includes(cleanQuery)) return 80 - cleanName.indexOf(cleanQuery) * 0.5
+  if (cleanCategory === cleanQuery) return 70
+  if (cleanCategory.includes(cleanQuery)) return 60
 
-  // 2. Khớp bắt đầu bằng tên sản phẩm
-  if (cleanName.startsWith(cleanQuery)) return 90 - (cleanName.length - cleanQuery.length);
+  const nameWords = cleanName.split(' ')
+  const queryWords = cleanQuery.split(' ')
+  let matchCount = 0
+  let fuzzyMatchCount = 0
 
-  // 3. Khớp chuỗi con trong tên sản phẩm
-  if (cleanName.includes(cleanQuery)) return 80 - (cleanName.indexOf(cleanQuery) * 0.5);
-
-  // 4. Khớp tên danh mục
-  if (cleanCategory === cleanQuery) return 70;
-  if (cleanCategory.includes(cleanQuery)) return 60;
-
-  // 5. Khớp từng từ (Token matching) + Levenshtein từng từ (Cho phép gõ sai)
-  const nameWords = cleanName.split(' ');
-  const queryWords = cleanQuery.split(' ');
-  
-  let matchCount = 0;
-  let fuzzyMatchCount = 0;
-  
   for (const qWord of queryWords) {
-    if (!qWord) continue;
-    
-    let foundExact = false;
-    let foundFuzzy = false;
-    
+    if (!qWord) continue
+    let foundExact = false
+    let foundFuzzy = false
     for (const nWord of nameWords) {
-      if (!nWord) continue;
+      if (!nWord) continue
       if (nWord === qWord) {
-        foundExact = true;
-        break;
+        foundExact = true
+        break
       }
-      
-      // Tính Levenshtein giữa các từ
-      const dist = levenshteinDistance(qWord, nWord);
-      // Nếu từ ngắn (>=3 ký tự) sai khác 1 ký tự, hoặc từ dài (>=5 ký tự) sai khác <= 2 ký tự
+      const dist = levenshteinDistance(qWord, nWord)
       if ((qWord.length >= 3 && dist <= 1) || (qWord.length >= 5 && dist <= 2)) {
-        foundFuzzy = true;
+        foundFuzzy = true
       }
     }
-    
-    if (foundExact) {
-      matchCount++;
-    } else if (foundFuzzy) {
-      fuzzyMatchCount++;
-    }
-  }
-  
-  const totalQueryWords = queryWords.filter(Boolean).length;
-  if (totalQueryWords === 0) return 0;
-
-  const matchRatio = (matchCount + fuzzyMatchCount * 0.7) / totalQueryWords;
-  if (matchRatio >= 0.5) {
-    return 50 * matchRatio;
+    if (foundExact) matchCount++
+    else if (foundFuzzy) fuzzyMatchCount++
   }
 
-  // 6. Tính Levenshtein toàn cục cho từ khóa ngắn
-  const globalDist = levenshteinDistance(cleanQuery, cleanName);
-  if (globalDist <= 2) {
-    return 40 - globalDist * 5;
-  }
-  
-  return 0;
+  const totalQueryWords = queryWords.filter(Boolean).length
+  if (totalQueryWords === 0) return 0
+
+  const matchRatio = (matchCount + fuzzyMatchCount * 0.7) / totalQueryWords
+  if (matchRatio >= 0.5) return 50 * matchRatio
+
+  const globalDist = levenshteinDistance(cleanQuery, cleanName)
+  if (globalDist <= 2) return 40 - globalDist * 5
+  return 0
 }
 
+// GET /api/san-pham/search - Tìm kiếm thông minh
 router.get('/search', async (req, res) => {
-  const { q } = req.query;
+  const { q } = req.query
   try {
-    // Nếu không có từ khoá, trả về gợi ý sản phẩm hot/mới nhất làm Trending
     if (!q || q.trim() === '') {
-      const trending = await query(`
-        SELECT s.id, s.ten_san_pham, s.gia_ban, s.gia_cu, s.duong_dan_seo,
-          d.ten_danh_muc AS category,
-          (SELECT duong_dan_anh FROM AnhSanPham WHERE id_san_pham = s.id AND la_anh_chinh = 1 LIMIT 1) AS anh_bia
-        FROM SanPham s 
-        LEFT JOIN DanhMuc d ON s.id_danh_muc = d.id
-        WHERE s.trang_thai NOT IN ('Ẩn') 
-        ORDER BY s.diem_danh_gia_tb DESC, s.id DESC
-        LIMIT 8
-      `);
-      
-      const formattedTrending = trending.recordset.map(p => ({
-        ...p,
-        categoryPath: p.category ? `${p.category} > ${p.ten_san_pham}` : p.ten_san_pham
-      }));
-      return res.json(formattedTrending);
+      const trending = await prisma.sanPham.findMany({
+        where: { trang_thai: { not: 'Ẩn' } },
+        select: {
+          id: true,
+          ten_san_pham: true,
+          gia_ban: true,
+          gia_cu: true,
+          duong_dan_seo: true,
+          danh_muc: { select: { ten_danh_muc: true } },
+          anh_san_pham_list: {
+            where: { la_anh_chinh: true },
+            take: 1,
+            select: { duong_dan_anh: true },
+          },
+        },
+        orderBy: [{ diem_danh_gia_tb: 'desc' }, { id: 'desc' }],
+        take: 8,
+      })
+
+      return res.json(
+        trending.map((p) => {
+          const cat = p.danh_muc?.ten_danh_muc || null
+          return {
+            id: p.id,
+            ten_san_pham: p.ten_san_pham,
+            gia_ban: Number(p.gia_ban),
+            gia_cu: p.gia_cu ? Number(p.gia_cu) : null,
+            duong_dan_seo: p.duong_dan_seo,
+            category: cat,
+            anh_bia: p.anh_san_pham_list[0]?.duong_dan_anh || null,
+            categoryPath: cat ? `${cat} > ${p.ten_san_pham}` : p.ten_san_pham,
+          }
+        })
+      )
     }
 
-    const cleanQ = q.trim();
-    
-    // Bước 1: Thử truy vấn tối ưu từ Database bằng LIKE
-    const result = await query(`
-      SELECT s.id, s.ten_san_pham, s.gia_ban, s.gia_cu, s.duong_dan_seo,
-        d.ten_danh_muc AS category,
-        (SELECT duong_dan_anh FROM AnhSanPham WHERE id_san_pham = s.id AND la_anh_chinh = 1 LIMIT 1) AS anh_bia
-      FROM SanPham s
-      LEFT JOIN DanhMuc d ON s.id_danh_muc = d.id
-      WHERE s.trang_thai NOT IN ('Ẩn')
-        AND (s.ten_san_pham LIKE @likeQ OR d.ten_danh_muc LIKE @likeQ OR s.ma_sku LIKE @likeQ)
-      LIMIT 100
-    `, { likeQ: `%${cleanQ}%` });
-    
-    let dbProducts = result.recordset;
+    const cleanQ = q.trim()
+    const rows = await prisma.sanPham.findMany({
+      where: {
+        trang_thai: { not: 'Ẩn' },
+        OR: [
+          { ten_san_pham: { contains: cleanQ } },
+          { ma_sku: { contains: cleanQ } },
+          { danh_muc: { ten_danh_muc: { contains: cleanQ } } },
+        ],
+      },
+      select: {
+        id: true,
+        ten_san_pham: true,
+        gia_ban: true,
+        gia_cu: true,
+        duong_dan_seo: true,
+        danh_muc: { select: { ten_danh_muc: true } },
+        anh_san_pham_list: {
+          where: { la_anh_chinh: true },
+          take: 1,
+          select: { duong_dan_anh: true },
+        },
+      },
+      take: 100,
+    })
 
-    // Bước 2: Dự phòng (Fallback) - Nếu kết quả ít (< 6), tải thêm các sản phẩm đang bán khác 
-    // để so khớp Fuzzy bằng Levenshtein (hỗ trợ trường hợp người dùng gõ sai chính tả trầm trọng)
+    const mapSearchRow = (p) => ({
+      id: p.id,
+      ten_san_pham: p.ten_san_pham,
+      gia_ban: Number(p.gia_ban),
+      gia_cu: p.gia_cu ? Number(p.gia_cu) : null,
+      duong_dan_seo: p.duong_dan_seo,
+      category: p.danh_muc?.ten_danh_muc || null,
+      anh_bia: p.anh_san_pham_list[0]?.duong_dan_anh || null,
+    })
+
+    let dbProducts = rows.map(mapSearchRow)
+
     if (dbProducts.length < 6) {
-      const fallbackResult = await query(`
-        SELECT s.id, s.ten_san_pham, s.gia_ban, s.gia_cu, s.duong_dan_seo,
-          d.ten_danh_muc AS category,
-          (SELECT duong_dan_anh FROM AnhSanPham WHERE id_san_pham = s.id AND la_anh_chinh = 1 LIMIT 1) AS anh_bia
-        FROM SanPham s
-        LEFT JOIN DanhMuc d ON s.id_danh_muc = d.id
-        WHERE s.trang_thai NOT IN ('Ẩn')
-        LIMIT 200
-      `);
-      
-      const existingIds = new Set(dbProducts.map(p => p.id));
-      for (const p of fallbackResult.recordset) {
-        if (!existingIds.has(p.id)) {
-          dbProducts.push(p);
-        }
+      const fallbackRows = await prisma.sanPham.findMany({
+        where: { trang_thai: { not: 'Ẩn' } },
+        select: {
+          id: true,
+          ten_san_pham: true,
+          gia_ban: true,
+          gia_cu: true,
+          duong_dan_seo: true,
+          danh_muc: { select: { ten_danh_muc: true } },
+          anh_san_pham_list: {
+            where: { la_anh_chinh: true },
+            take: 1,
+            select: { duong_dan_anh: true },
+          },
+        },
+        take: 200,
+      })
+
+      const existingIds = new Set(dbProducts.map((p) => p.id))
+      for (const p of fallbackRows) {
+        if (!existingIds.has(p.id)) dbProducts.push(mapSearchRow(p))
       }
     }
 
-    // Bước 3: So khớp và xếp hạng ở NodeJS Backend dùng Fuzzy & Levenshtein
     const scoredProducts = dbProducts
-      .map(p => {
-        const score = calculateMatchScore(p.ten_san_pham, p.category, cleanQ);
-        return {
-          ...p,
-          score,
-          categoryPath: p.category ? `${p.category} > ${p.ten_san_pham}` : p.ten_san_pham
-        };
-      })
-      .filter(p => p.score > 0) // Chỉ giữ các sản phẩm khớp ở một mức độ nào đó
-      .sort((a, b) => b.score - a.score); // Sắp xếp độ khớp giảm dần
+      .map((p) => ({
+        ...p,
+        score: calculateMatchScore(p.ten_san_pham, p.category, cleanQ),
+        categoryPath: p.category ? `${p.category} > ${p.ten_san_pham}` : p.ten_san_pham,
+      }))
+      .filter((p) => p.score > 0)
+      .sort((a, b) => b.score - a.score)
 
-    // Trả về Top 10 kết quả tốt nhất
-    res.json(scoredProducts.slice(0, 10));
+    res.json(scoredProducts.slice(0, 10))
   } catch (err) {
-    console.error('[BigData Advanced Search Error]:', err.message);
-    res.status(500).json({ error: 'Lỗi tìm kiếm nâng cao' });
+    console.error('[BigData Advanced Search Error]:', err.message)
+    res.status(500).json({ error: 'Lỗi tìm kiếm nâng cao' })
   }
 })
 
 // GET /api/san-pham/:id - Lấy 1 sản phẩm
 router.get('/:id', async (req, res) => {
   try {
-    const result = await query(`
-      SELECT s.*, d.ten_danh_muc AS category,
-        (SELECT duong_dan_anh FROM AnhSanPham WHERE id_san_pham = s.id AND la_anh_chinh = 1 LIMIT 1) AS anh_bia
-      FROM SanPham s
-      LEFT JOIN DanhMuc d ON s.id_danh_muc = d.id
-      WHERE s.id = @id
-    `, { id: req.params.id })
-    if (!result.recordset.length) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' })
-    res.json(result.recordset[0])
+    const product = await prisma.sanPham.findUnique({
+      where: { id: parseInt(req.params.id, 10) },
+      include: {
+        danh_muc: { select: { ten_danh_muc: true } },
+        anh_san_pham_list: {
+          where: { la_anh_chinh: true },
+          take: 1,
+          select: { duong_dan_anh: true },
+        },
+      },
+    })
+    if (!product) return res.status(404).json({ error: 'Không tìm thấy sản phẩm' })
+    res.json(formatProduct(product))
   } catch (err) {
     res.status(500).json({ error: 'Lỗi lấy sản phẩm' })
   }
 })
 
-// POST /api/san-pham - Thêm sản phẩm mới
+// POST /api/san-pham - Thêm sản phẩm mới (Admin)
 router.post('/', verifyToken, requireAdmin, async (req, res) => {
   const {
     ten_san_pham, ma_sku, id_danh_muc,
     gia_ban, gia_cu, gia_nhap,
     chat_lieu_chau, don_vi, nhan_san_pham,
-    so_luong_kho, so_luong_toi_thieu, mo_ta,
-    anh_bia  // URL ảnh (nếu có)
+    so_luong_kho, so_luong_toi_thieu, mo_ta, anh_bia,
   } = req.body
 
   if (!ten_san_pham || gia_ban === undefined || gia_ban === null) {
     return res.status(400).json({ error: 'Tên sản phẩm và giá bán là bắt buộc!' })
   }
 
-  // Tự tạo slug SEO từ tên + timestamp để tránh trùng
-  const slug = ten_san_pham
-    .toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-') + '-' + Date.now()
+  const slug =
+    ten_san_pham
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9\s-]/g, '')
+      .replace(/\s+/g, '-') +
+    '-' +
+    Date.now()
 
-  // Tự tạo SKU nếu không truyền lên
   const sku = ma_sku || 'SP' + Date.now()
 
   try {
-    const result = await query(`
-      INSERT INTO SanPham 
-        (ten_san_pham, duong_dan_seo, ma_sku, id_danh_muc,
-         gia_ban, gia_cu, gia_nhap,
-         chat_lieu_chau, don_vi, nhan_san_pham,
-         so_luong_kho, so_luong_toi_thieu, mo_ta, trang_thai)
-      VALUES 
-        (@ten_san_pham, @slug, @sku, @id_danh_muc,
-         @gia_ban, @gia_cu, @gia_nhap,
-         @chat_lieu_chau, @don_vi, @nhan_san_pham,
-         @so_luong_kho, @so_luong_toi_thieu, @mo_ta, 'Đang bán')
-    `, {
-      ten_san_pham,
-      slug,
-      sku,
-      id_danh_muc: id_danh_muc ? parseInt(id_danh_muc) : null,
-      gia_ban: Number(gia_ban),
-      gia_cu: gia_cu ? Number(gia_cu) : null,
-      gia_nhap: gia_nhap ? Number(gia_nhap) : 0,
-      chat_lieu_chau: chat_lieu_chau || null,
-      don_vi: don_vi || 'Chậu',
-      nhan_san_pham: nhan_san_pham || null,
-      so_luong_kho: parseInt(so_luong_kho) || 0,
-      so_luong_toi_thieu: parseInt(so_luong_toi_thieu) || 5,
-      mo_ta: mo_ta || '',
+    const created = await prisma.sanPham.create({
+      data: {
+        ten_san_pham,
+        duong_dan_seo: slug,
+        ma_sku: sku,
+        id_danh_muc: id_danh_muc ? parseInt(id_danh_muc, 10) : null,
+        gia_ban: Number(gia_ban),
+        gia_cu: gia_cu ? Number(gia_cu) : null,
+        gia_nhap: gia_nhap ? Number(gia_nhap) : 0,
+        chat_lieu_chau: chat_lieu_chau || null,
+        don_vi: don_vi || 'Chậu',
+        nhan_san_pham: nhan_san_pham || null,
+        so_luong_kho: parseInt(so_luong_kho, 10) || 0,
+        so_luong_toi_thieu: parseInt(so_luong_toi_thieu, 10) || 5,
+        mo_ta: mo_ta || '',
+        trang_thai: 'Đang bán',
+        ...(anh_bia
+          ? { anh_san_pham_list: { create: { duong_dan_anh: anh_bia, la_anh_chinh: true } } }
+          : {}),
+      },
     })
 
-    const newId = result.insertId
-
-    // Nếu có ảnh bìa → INSERT vào AnhSanPham
-    if (anh_bia) {
-      await query(`
-        INSERT INTO AnhSanPham (id_san_pham, duong_dan_anh, la_anh_chinh)
-        VALUES (@id, @url, 1)
-      `, { id: newId, url: anh_bia })
-    }
-
-    res.status(201).json({ message: 'Thêm sản phẩm thành công!', id: newId })
+    res.status(201).json({ message: 'Thêm sản phẩm thành công!', id: created.id })
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: err.message || 'Lỗi thêm sản phẩm' })
   }
 })
 
-// PUT /api/san-pham/:id - Cập nhật sản phẩm
+// PUT /api/san-pham/:id - Cập nhật sản phẩm (Admin)
 router.put('/:id', verifyToken, requireAdmin, async (req, res) => {
+  const id = parseInt(req.params.id, 10)
   const {
     ten_san_pham, gia_ban, gia_cu, gia_nhap,
-    so_luong_kho, so_luong_toi_thieu,
-    trang_thai, nhan_san_pham,
-    chat_lieu_chau, don_vi, mo_ta,
-    anh_bia  // URL ảnh mới (nếu muốn cập nhật)
+    so_luong_kho, so_luong_toi_thieu, trang_thai,
+    nhan_san_pham, chat_lieu_chau, don_vi, mo_ta, anh_bia,
   } = req.body
 
   try {
-    await query(`
-      UPDATE SanPham SET
-        ten_san_pham     = IFNULL(@ten_san_pham, ten_san_pham),
-        gia_ban          = IFNULL(@gia_ban, gia_ban),
-        gia_cu           = @gia_cu,
-        gia_nhap         = IFNULL(@gia_nhap, gia_nhap),
-        so_luong_kho     = IFNULL(@so_luong_kho, so_luong_kho),
-        so_luong_toi_thieu = IFNULL(@so_luong_toi_thieu, so_luong_toi_thieu),
-        trang_thai       = IFNULL(@trang_thai, trang_thai),
-        nhan_san_pham    = @nhan_san_pham,
-        chat_lieu_chau   = IFNULL(@chat_lieu_chau, chat_lieu_chau),
-        don_vi           = IFNULL(@don_vi, don_vi),
-        mo_ta            = IFNULL(@mo_ta, mo_ta),
-        ngay_cap_nhat    = NOW()
-      WHERE id = @id
-    `, {
-      ten_san_pham: ten_san_pham || null,
-      gia_ban: gia_ban !== undefined ? Number(gia_ban) : null,
+    const updateData = {
       gia_cu: gia_cu ? Number(gia_cu) : null,
-      gia_nhap: gia_nhap ? Number(gia_nhap) : null,
-      so_luong_kho: so_luong_kho !== undefined ? parseInt(so_luong_kho) : null,
-      so_luong_toi_thieu: so_luong_toi_thieu ? parseInt(so_luong_toi_thieu) : null,
-      trang_thai: trang_thai || null,
       nhan_san_pham: nhan_san_pham || null,
-      chat_lieu_chau: chat_lieu_chau || null,
-      don_vi: don_vi || null,
-      mo_ta: mo_ta || null,
-      id: parseInt(req.params.id),
-    })
+      ngay_cap_nhat: new Date(),
+    }
+    if (ten_san_pham) updateData.ten_san_pham = ten_san_pham
+    if (gia_ban !== undefined) updateData.gia_ban = Number(gia_ban)
+    if (gia_nhap !== undefined && gia_nhap !== null) updateData.gia_nhap = Number(gia_nhap)
+    if (so_luong_kho !== undefined) updateData.so_luong_kho = parseInt(so_luong_kho, 10)
+    if (so_luong_toi_thieu) updateData.so_luong_toi_thieu = parseInt(so_luong_toi_thieu, 10)
+    if (trang_thai) updateData.trang_thai = trang_thai
+    if (chat_lieu_chau) updateData.chat_lieu_chau = chat_lieu_chau
+    if (don_vi) updateData.don_vi = don_vi
+    if (mo_ta !== undefined && mo_ta !== null) updateData.mo_ta = mo_ta
 
-    // Cập nhật ảnh nếu có truyền URL mới
+    await prisma.sanPham.update({ where: { id }, data: updateData })
+
     if (anh_bia) {
-      // Xoá ảnh chính cũ, thêm ảnh mới
-      await query(`
-        UPDATE AnhSanPham SET la_anh_chinh = 0 WHERE id_san_pham = @id
-      `, { id: req.params.id })
-      const existingImg = await query(
-        `SELECT id FROM AnhSanPham WHERE id_san_pham = @id AND duong_dan_anh = @url LIMIT 1`,
-        { id: req.params.id, url: anh_bia }
-      )
-      if (existingImg.recordset.length > 0) {
-        await query(
-          `UPDATE AnhSanPham SET la_anh_chinh = 1 WHERE id = @imgId`,
-          { imgId: existingImg.recordset[0].id }
-        )
+      await prisma.anhSanPham.updateMany({
+        where: { id_san_pham: id },
+        data: { la_anh_chinh: false },
+      })
+      const existingImg = await prisma.anhSanPham.findFirst({
+        where: { id_san_pham: id, duong_dan_anh: anh_bia },
+        select: { id: true },
+      })
+      if (existingImg) {
+        await prisma.anhSanPham.update({
+          where: { id: existingImg.id },
+          data: { la_anh_chinh: true },
+        })
       } else {
-        await query(
-          `INSERT INTO AnhSanPham (id_san_pham, duong_dan_anh, la_anh_chinh) VALUES (@id, @url, 1)`,
-          { id: req.params.id, url: anh_bia }
-        )
+        await prisma.anhSanPham.create({
+          data: { id_san_pham: id, duong_dan_anh: anh_bia, la_anh_chinh: true },
+        })
       }
     }
 
@@ -403,26 +435,20 @@ router.put('/:id', verifyToken, requireAdmin, async (req, res) => {
   }
 })
 
-// DELETE /api/san-pham/:id - Xóa sản phẩm
+// DELETE /api/san-pham/:id - Xóa sản phẩm (Admin)
 router.delete('/:id', verifyToken, requireAdmin, async (req, res) => {
-  const id = parseInt(req.params.id)
+  const id = parseInt(req.params.id, 10)
   try {
-    // Xóa ảnh trước (tránh lỗi foreign key nếu không có CASCADE)
-    await query(`DELETE FROM AnhSanPham WHERE id_san_pham = @id`, { id })
-
-    // Xóa sản phẩm
-    const result = await query(`DELETE FROM SanPham WHERE id = @id`, { id })
-
-    if (result.rowsAffected[0] === 0) {
-      return res.status(404).json({ error: 'Không tìm thấy sản phẩm để xóa' })
-    }
+    await prisma.anhSanPham.deleteMany({ where: { id_san_pham: id } })
+    await prisma.sanPham.delete({ where: { id } })
     res.json({ message: 'Đã xóa sản phẩm!' })
   } catch (err) {
+    if (err.code === 'P2025') {
+      return res.status(404).json({ error: 'Không tìm thấy sản phẩm để xóa' })
+    }
     console.error(err)
     res.status(500).json({ error: err.message || 'Lỗi xóa sản phẩm' })
   }
 })
-
-
 
 module.exports = router

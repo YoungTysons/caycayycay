@@ -1,13 +1,10 @@
 const jwt = require('jsonwebtoken')
-const { query } = require('../db')
+const { prisma } = require('../db')
 const { getJwtSecret } = require('../utils/security')
 
-// ─────────────────────────────────────────────────────────
-// Middleware: Xác thực token JWT & kiểm tra trạng thái thực tế trong DB
-// ─────────────────────────────────────────────────────────
 async function verifyToken(req, res, next) {
   const authHeader = req.headers['authorization']
-  const token = authHeader && authHeader.split(' ')[1] // Bearer <token>
+  const token = authHeader && authHeader.split(' ')[1]
 
   if (!token) {
     return res.status(401).json({
@@ -18,20 +15,18 @@ async function verifyToken(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, getJwtSecret())
-    const userRes = await query(
-      `SELECT id, email, vai_tro, dang_hoat_dong FROM NguoiDung WHERE id = @id`,
-      { id: decoded.id }
-    )
+    const dbUser = await prisma.nguoiDung.findUnique({
+      where: { id: Number(decoded.id) },
+      select: { id: true, email: true, vai_tro: true, dang_hoat_dong: true },
+    })
 
-    if (!userRes.recordset.length || !userRes.recordset[0].dang_hoat_dong) {
+    if (!dbUser || !dbUser.dang_hoat_dong) {
       return res.status(401).json({
         success: false,
         message: 'Tài khoản không tồn tại hoặc đã bị vô hiệu hóa!',
       })
     }
 
-    const dbUser = userRes.recordset[0]
-    // Luôn lấy vai_tro mới nhất từ DB để thu hồi quyền tức thì nếu bị hạ quyền
     req.user = { id: dbUser.id, email: dbUser.email, vai_tro: dbUser.vai_tro }
     next()
   } catch (err) {
@@ -42,13 +37,8 @@ async function verifyToken(req, res, next) {
   }
 }
 
-// ─────────────────────────────────────────────────────────
-// Middleware: Chỉ cho phép Admin (Admin hoặc Admin Tổng)
-// Dùng SAU verifyToken
-// ─────────────────────────────────────────────────────────
 function requireAdmin(req, res, next) {
   const VAI_TRO_ADMIN = ['Admin', 'Admin Tổng']
-
   if (!req.user || !VAI_TRO_ADMIN.includes(req.user.vai_tro)) {
     return res.status(403).json({
       success: false,
@@ -58,10 +48,6 @@ function requireAdmin(req, res, next) {
   next()
 }
 
-// ─────────────────────────────────────────────────────────
-// Middleware: Chỉ cho phép Admin Tổng (Superadmin)
-// Dùng SAU verifyToken
-// ─────────────────────────────────────────────────────────
 function requireSuperAdmin(req, res, next) {
   if (!req.user || req.user.vai_tro !== 'Admin Tổng') {
     return res.status(403).json({

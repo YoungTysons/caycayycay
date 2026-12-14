@@ -3,7 +3,7 @@ const router  = express.Router()
 const bcrypt  = require('bcrypt')
 const crypto  = require('crypto')
 const jwt     = require('jsonwebtoken')
-const { query } = require('../db')
+const { prisma } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
 const { sendSecurityOtpEmail } = require('../utils/emailService')
 const { logAudit, getClientIp } = require('../utils/auditLogger')
@@ -163,11 +163,11 @@ router.post('/send-register-otp', async (req, res) => {
   }
 
   try {
-    const existCheck = await query(
-      `SELECT id FROM NguoiDung WHERE email = @email`,
-      { email }
-    )
-    if (existCheck.recordset.length > 0) {
+    const existCheck = await prisma.nguoiDung.findUnique({
+      where: { email },
+      select: { id: true }
+    })
+    if (existCheck) {
       return res.status(400).json({
         success: false,
         message: 'Email này đã được đăng ký. Vui lòng dùng email khác hoặc đăng nhập!',
@@ -175,14 +175,15 @@ router.post('/send-register-otp', async (req, res) => {
     }
 
     // Chống spam gửi lại OTP liên tục trong 60 giây
-    const recentRes = await query(
-      `SELECT id FROM EmailOtpCodes
-       WHERE email = @email AND purpose = 'register'
-         AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
-       LIMIT 1`,
-      { email }
-    )
-    if (recentRes.recordset.length > 0) {
+    const recentRes = await prisma.emailOtpCodes.findFirst({
+      where: {
+        email,
+        purpose: 'register',
+        created_at: { gt: new Date(Date.now() - 60 * 1000) }
+      },
+      select: { id: true }
+    })
+    if (recentRes) {
       return res.status(429).json({
         success: false,
         message: 'Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã OTP!',
@@ -192,15 +193,18 @@ router.post('/send-register-otp', async (req, res) => {
     const otp = generateEmailOtp()
     const otpHash = hashOtp(otp)
 
-    await query(
-      `UPDATE EmailOtpCodes SET used = 1 WHERE email = @email AND purpose = 'register' AND used = 0`,
-      { email }
-    )
-    await query(
-      `INSERT INTO EmailOtpCodes (email, purpose, otp_hash, expires_at)
-       VALUES (@email, 'register', @otpHash, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
-      { email, otpHash }
-    )
+    await prisma.emailOtpCodes.updateMany({
+      where: { email, purpose: 'register', used: false },
+      data: { used: true }
+    })
+    await prisma.emailOtpCodes.create({
+      data: {
+        email,
+        purpose: 'register',
+        otp_hash: otpHash,
+        expires_at: new Date(Date.now() + 5 * 60 * 1000)
+      }
+    })
 
     const mailRes = await sendSecurityOtpEmail(email, otp, ho_ten || 'bạn', 'register')
     if (!mailRes.sent) {
@@ -256,12 +260,12 @@ router.post('/register', async (req, res) => {
   }
 
   try {
-    const existCheck = await query(
-      `SELECT id FROM NguoiDung WHERE email = @email`,
-      { email }
-    )
+    const existCheck = await prisma.nguoiDung.findUnique({
+      where: { email },
+      select: { id: true }
+    })
 
-    if (existCheck.recordset.length > 0) {
+    if (existCheck) {
       return res.status(400).json({
         success: false,
         message: 'Email này đã được đăng ký. Vui lòng dùng email khác!',
@@ -269,54 +273,58 @@ router.post('/register', async (req, res) => {
     }
 
     // Xác thực OTP Gmail
-    const otpRes = await query(
-      `SELECT id, otp_hash
-       FROM EmailOtpCodes
-       WHERE email = @email AND purpose = 'register' AND used = 0 AND expires_at > NOW()
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      { email }
-    )
+    const otpRecord = await prisma.emailOtpCodes.findFirst({
+      where: {
+        email,
+        purpose: 'register',
+        used: false,
+        expires_at: { gt: new Date() }
+      },
+      orderBy: { created_at: 'desc' },
+      select: { id: true, otp_hash: true }
+    })
 
-    if (
-      otpRes.recordset.length === 0 ||
-      otpRes.recordset[0].otp_hash !== hashOtp(otp)
-    ) {
+    if (!otpRecord || otpRecord.otp_hash !== hashOtp(otp)) {
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không đúng hoặc đã hết hạn. Vui lòng kiểm tra lại hoặc gửi mã mới!',
       })
     }
 
-    await query(
-      `UPDATE EmailOtpCodes SET used = 1 WHERE id = @otpId`,
-      { otpId: otpRes.recordset[0].id }
-    )
+    await prisma.emailOtpCodes.update({
+      where: { id: otpRecord.id },
+      data: { used: true }
+    })
 
     const mat_khau_hash = await bcrypt.hash(mat_khau, SALT_ROUNDS)
 
-    const insertResult = await query(
-      `INSERT INTO NguoiDung (email, mat_khau_hash, ho_ten, so_dien_thoai, ngay_doi_mat_khau)
-       VALUES (@email, @mat_khau_hash, @ho_ten, @so_dien_thoai, NOW())`,
-      {
+    const newUser = await prisma.nguoiDung.create({
+      data: {
         email,
         mat_khau_hash,
         ho_ten,
         so_dien_thoai: so_dien_thoai || null,
+        ngay_doi_mat_khau: new Date()
+      },
+      select: {
+        id: true,
+        email: true,
+        ho_ten: true,
+        vai_tro: true,
+        anh_dai_dien: true,
+        two_factor_enabled: true,
+        two_factor_method: true,
+        ngay_doi_mat_khau: true
       }
-    )
+    })
 
-    await query(
-      `INSERT INTO LichSuMatKhau (id_nguoi_dung, mat_khau_hash) VALUES (@id, @hash)`,
-      { id: insertResult.insertId, hash: mat_khau_hash }
-    )
+    await prisma.lichSuMatKhau.create({
+      data: {
+        id_nguoi_dung: newUser.id,
+        mat_khau_hash
+      }
+    })
 
-    const newUserRes = await query(
-      `SELECT id, email, ho_ten, vai_tro, anh_dai_dien, two_factor_enabled, two_factor_method, ngay_doi_mat_khau
-       FROM NguoiDung WHERE id = @id`,
-      { id: insertResult.insertId }
-    )
-    const newUser = newUserRes.recordset[0]
     const payload = buildAuthPayload(newUser, { message: 'Đăng ký thành công!' })
 
     return res.status(201).json(payload)
@@ -342,19 +350,18 @@ router.post('/forgot-password/send-otp', async (req, res) => {
   }
 
   try {
-    const userRes = await query(
-      `SELECT id, email, ho_ten, dang_hoat_dong FROM NguoiDung WHERE email = @email LIMIT 1`,
-      { email }
-    )
+    const user = await prisma.nguoiDung.findUnique({
+      where: { email },
+      select: { id: true, email: true, ho_ten: true, dang_hoat_dong: true }
+    })
 
-    if (!userRes.recordset.length) {
+    if (!user) {
       return res.status(404).json({
         success: false,
         message: 'Không tìm thấy tài khoản với email này!',
       })
     }
 
-    const user = userRes.recordset[0]
     if (!user.dang_hoat_dong) {
       return res.status(403).json({
         success: false,
@@ -362,14 +369,15 @@ router.post('/forgot-password/send-otp', async (req, res) => {
       })
     }
 
-    const recentRes = await query(
-      `SELECT id FROM EmailOtpCodes
-       WHERE email = @email AND purpose = 'forgot_password'
-         AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
-       LIMIT 1`,
-      { email }
-    )
-    if (recentRes.recordset.length > 0) {
+    const recentRes = await prisma.emailOtpCodes.findFirst({
+      where: {
+        email,
+        purpose: 'forgot_password',
+        created_at: { gt: new Date(Date.now() - 60 * 1000) }
+      },
+      select: { id: true }
+    })
+    if (recentRes) {
       return res.status(429).json({
         success: false,
         message: 'Vui lòng đợi 60 giây trước khi gửi lại mã OTP!',
@@ -379,15 +387,18 @@ router.post('/forgot-password/send-otp', async (req, res) => {
     const otp = generateEmailOtp()
     const otpHash = hashOtp(otp)
 
-    await query(
-      `UPDATE EmailOtpCodes SET used = 1 WHERE email = @email AND purpose = 'forgot_password' AND used = 0`,
-      { email }
-    )
-    await query(
-      `INSERT INTO EmailOtpCodes (email, purpose, otp_hash, expires_at)
-       VALUES (@email, 'forgot_password', @otpHash, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
-      { email, otpHash }
-    )
+    await prisma.emailOtpCodes.updateMany({
+      where: { email, purpose: 'forgot_password', used: false },
+      data: { used: true }
+    })
+    await prisma.emailOtpCodes.create({
+      data: {
+        email,
+        purpose: 'forgot_password',
+        otp_hash: otpHash,
+        expires_at: new Date(Date.now() + 5 * 60 * 1000)
+      }
+    })
 
     const mailRes = await sendSecurityOtpEmail(user.email, otp, user.ho_ten, 'forgot_password')
     if (!mailRes.sent) {
@@ -436,31 +447,29 @@ router.post('/forgot-password/reset', async (req, res) => {
   }
 
   try {
-    const userRes = await query(
-      `SELECT id, email, vai_tro, mat_khau_hash, dang_hoat_dong FROM NguoiDung WHERE email = @email LIMIT 1`,
-      { email }
-    )
-    if (!userRes.recordset.length || !userRes.recordset[0].dang_hoat_dong) {
+    const user = await prisma.nguoiDung.findUnique({
+      where: { email },
+      select: { id: true, email: true, vai_tro: true, mat_khau_hash: true, dang_hoat_dong: true }
+    })
+    if (!user || !user.dang_hoat_dong) {
       return res.status(404).json({
         success: false,
         message: 'Tài khoản không tồn tại hoặc đã bị khóa!',
       })
     }
 
-    const user = userRes.recordset[0]
-    const otpRes = await query(
-      `SELECT id, otp_hash
-       FROM EmailOtpCodes
-       WHERE email = @email AND purpose = 'forgot_password' AND used = 0 AND expires_at > NOW()
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      { email }
-    )
+    const otpRecord = await prisma.emailOtpCodes.findFirst({
+      where: {
+        email,
+        purpose: 'forgot_password',
+        used: false,
+        expires_at: { gt: new Date() }
+      },
+      orderBy: { created_at: 'desc' },
+      select: { id: true, otp_hash: true }
+    })
 
-    if (
-      otpRes.recordset.length === 0 ||
-      otpRes.recordset[0].otp_hash !== hashOtp(otp)
-    ) {
+    if (!otpRecord || otpRecord.otp_hash !== hashOtp(otp)) {
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không đúng hoặc đã hết hạn!',
@@ -475,15 +484,14 @@ router.post('/forgot-password/reset', async (req, res) => {
       })
     }
 
-    const historyRes = await query(
-      `SELECT mat_khau_hash FROM LichSuMatKhau
-       WHERE id_nguoi_dung = @id
-       ORDER BY ngay_tao DESC
-       LIMIT ${PASSWORD_HISTORY_LIMIT}`,
-      { id: user.id }
-    )
+    const historyRows = await prisma.lichSuMatKhau.findMany({
+      where: { id_nguoi_dung: user.id },
+      orderBy: { ngay_tao: 'desc' },
+      take: PASSWORD_HISTORY_LIMIT,
+      select: { mat_khau_hash: true }
+    })
 
-    for (const row of historyRes.recordset) {
+    for (const row of historyRows) {
       if (await bcrypt.compare(mat_khau_moi, row.mat_khau_hash)) {
         return res.status(400).json({
           success: false,
@@ -492,19 +500,19 @@ router.post('/forgot-password/reset', async (req, res) => {
       }
     }
 
-    await query(`UPDATE EmailOtpCodes SET used = 1 WHERE id = @otpId`, {
-      otpId: otpRes.recordset[0].id,
+    await prisma.emailOtpCodes.update({
+      where: { id: otpRecord.id },
+      data: { used: true }
     })
 
     const newHash = await bcrypt.hash(mat_khau_moi, SALT_ROUNDS)
-    await query(
-      `UPDATE NguoiDung SET mat_khau_hash = @newHash, ngay_doi_mat_khau = NOW() WHERE id = @id`,
-      { newHash, id: user.id }
-    )
-    await query(
-      `INSERT INTO LichSuMatKhau (id_nguoi_dung, mat_khau_hash) VALUES (@id, @hash)`,
-      { id: user.id, hash: newHash }
-    )
+    await prisma.nguoiDung.update({
+      where: { id: user.id },
+      data: { mat_khau_hash: newHash, ngay_doi_mat_khau: new Date() }
+    })
+    await prisma.lichSuMatKhau.create({
+      data: { id_nguoi_dung: user.id, mat_khau_hash: newHash }
+    })
 
     logAudit(req, 'DAT_LAI_MAT_KHAU_OTP', `NguoiDung#${user.id}`, { email }, user)
     return res.json({
@@ -563,15 +571,24 @@ router.post('/login', async (req, res) => {
   }
 
   try {
-    const result = await query(
-      `SELECT id, email, ho_ten, mat_khau_hash, vai_tro, anh_dai_dien, dang_hoat_dong,
-              ngay_doi_mat_khau, two_factor_enabled, two_factor_method, two_factor_secret
-       FROM NguoiDung
-       WHERE email = @email`,
-      { email }
-    )
+    const user = await prisma.nguoiDung.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        email: true,
+        ho_ten: true,
+        mat_khau_hash: true,
+        vai_tro: true,
+        anh_dai_dien: true,
+        dang_hoat_dong: true,
+        ngay_doi_mat_khau: true,
+        two_factor_enabled: true,
+        two_factor_method: true,
+        two_factor_secret: true
+      }
+    })
 
-    if (result.recordset.length === 0) {
+    if (!user) {
       const failedAttempts = recordFailedAttempt(attemptKey)
       const requiresCaptcha = failedAttempts >= CAPTCHA_THRESHOLD
       const remainingBeforeCaptcha = Math.max(0, CAPTCHA_THRESHOLD - failedAttempts)
@@ -585,8 +602,6 @@ router.post('/login', async (req, res) => {
           : 'Email hoặc mật khẩu không đúng!',
       })
     }
-
-    const user = result.recordset[0]
 
     if (!user.dang_hoat_dong) {
       return res.status(403).json({
@@ -627,13 +642,13 @@ router.post('/login', async (req, res) => {
       if (method === 'email') {
         const otp = generateEmailOtp()
         const otpHash = hashOtp(otp)
-        await query(
-          `UPDATE NguoiDung
-           SET email_otp_hash = @otpHash,
-               email_otp_expires = DATE_ADD(NOW(), INTERVAL 5 MINUTE)
-           WHERE id = @id`,
-          { otpHash, id: user.id }
-        )
+        await prisma.nguoiDung.update({
+          where: { id: user.id },
+          data: {
+            email_otp_hash: otpHash,
+            email_otp_expires: new Date(Date.now() + 5 * 60 * 1000)
+          }
+        })
         await sendSecurityOtpEmail(user.email, otp, user.ho_ten)
       }
 
@@ -757,41 +772,55 @@ router.post('/google', async (req, res) => {
       expectedClientId: clientId,
     })
 
-    const existingRes = await query(
-      `SELECT id, email, ho_ten, vai_tro, anh_dai_dien, dang_hoat_dong, google_id,
-              ngay_doi_mat_khau, two_factor_enabled, two_factor_method, two_factor_secret
-       FROM NguoiDung
-       WHERE google_id = @googleId OR email = @email
-       LIMIT 1`,
-      { googleId: googleProfile.googleId, email: googleProfile.email }
-    )
-
-    let user = existingRes.recordset[0]
+    let user = await prisma.nguoiDung.findFirst({
+      where: {
+        OR: [
+          { google_id: googleProfile.googleId },
+          { email: googleProfile.email }
+        ]
+      },
+      select: {
+        id: true,
+        email: true,
+        ho_ten: true,
+        vai_tro: true,
+        anh_dai_dien: true,
+        dang_hoat_dong: true,
+        google_id: true,
+        ngay_doi_mat_khau: true,
+        two_factor_enabled: true,
+        two_factor_method: true,
+        two_factor_secret: true
+      }
+    })
 
     if (!user) {
       const randomPassword = crypto.randomBytes(32).toString('hex')
       const mat_khau_hash = await bcrypt.hash(randomPassword, SALT_ROUNDS)
 
-      const insertRes = await query(
-        `INSERT INTO NguoiDung (email, mat_khau_hash, ho_ten, anh_dai_dien, google_id, ngay_doi_mat_khau)
-         VALUES (@email, @mat_khau_hash, @ho_ten, @anh_dai_dien, @google_id, NOW())`,
-        {
+      user = await prisma.nguoiDung.create({
+        data: {
           email: googleProfile.email,
           mat_khau_hash,
           ho_ten: googleProfile.hoTen,
           anh_dai_dien: googleProfile.anhDaiDien,
           google_id: googleProfile.googleId,
+          ngay_doi_mat_khau: new Date()
+        },
+        select: {
+          id: true,
+          email: true,
+          ho_ten: true,
+          vai_tro: true,
+          anh_dai_dien: true,
+          dang_hoat_dong: true,
+          google_id: true,
+          ngay_doi_mat_khau: true,
+          two_factor_enabled: true,
+          two_factor_method: true,
+          two_factor_secret: true
         }
-      )
-
-      const createdRes = await query(
-        `SELECT id, email, ho_ten, vai_tro, anh_dai_dien, dang_hoat_dong, google_id,
-                ngay_doi_mat_khau, two_factor_enabled, two_factor_method, two_factor_secret
-         FROM NguoiDung
-         WHERE id = @id`,
-        { id: insertRes.insertId }
-      )
-      user = createdRes.recordset[0]
+      })
     } else {
       if (!user.dang_hoat_dong) {
         return res.status(403).json({
@@ -801,20 +830,16 @@ router.post('/google', async (req, res) => {
       }
 
       if (!user.google_id || (!user.anh_dai_dien && googleProfile.anhDaiDien)) {
-        await query(
-          `UPDATE NguoiDung
-           SET google_id = COALESCE(google_id, @googleId),
-               anh_dai_dien = COALESCE(NULLIF(anh_dai_dien, ''), @anhDaiDien)
-           WHERE id = @id`,
-          {
-            googleId: googleProfile.googleId,
-            anhDaiDien: googleProfile.anhDaiDien,
-            id: user.id,
-          }
-        )
+        const updateData = {}
+        if (!user.google_id) updateData.google_id = googleProfile.googleId
         if (!user.anh_dai_dien && googleProfile.anhDaiDien) {
+          updateData.anh_dai_dien = googleProfile.anhDaiDien
           user.anh_dai_dien = googleProfile.anhDaiDien
         }
+        await prisma.nguoiDung.update({
+          where: { id: user.id },
+          data: updateData
+        })
       }
     }
 
@@ -829,13 +854,13 @@ router.post('/google', async (req, res) => {
       if (method === 'email') {
         const otp = generateEmailOtp()
         const otpHash = hashOtp(otp)
-        await query(
-          `UPDATE NguoiDung
-           SET email_otp_hash = @otpHash,
-               email_otp_expires = DATE_ADD(NOW(), INTERVAL 5 MINUTE)
-           WHERE id = @id`,
-          { otpHash, id: user.id }
-        )
+        await prisma.nguoiDung.update({
+          where: { id: user.id },
+          data: {
+            email_otp_hash: otpHash,
+            email_otp_expires: new Date(Date.now() + 5 * 60 * 1000)
+          }
+        })
         await sendSecurityOtpEmail(user.email, otp, user.ho_ten)
       }
 
@@ -883,20 +908,28 @@ router.post('/verify-2fa', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Token 2FA không hợp lệ!' })
     }
 
-    const result = await query(
-      `SELECT id, email, ho_ten, vai_tro, anh_dai_dien, dang_hoat_dong,
-              ngay_doi_mat_khau, two_factor_enabled, two_factor_method, two_factor_secret,
-              email_otp_hash, email_otp_expires
-       FROM NguoiDung
-       WHERE id = @id AND dang_hoat_dong = 1`,
-      { id: decoded.id }
-    )
+    const user = await prisma.nguoiDung.findFirst({
+      where: { id: Number(decoded.id), dang_hoat_dong: true },
+      select: {
+        id: true,
+        email: true,
+        ho_ten: true,
+        vai_tro: true,
+        anh_dai_dien: true,
+        dang_hoat_dong: true,
+        ngay_doi_mat_khau: true,
+        two_factor_enabled: true,
+        two_factor_method: true,
+        two_factor_secret: true,
+        email_otp_hash: true,
+        email_otp_expires: true
+      }
+    })
 
-    if (!result.recordset.length) {
+    if (!user) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản!' })
     }
 
-    const user = result.recordset[0]
     const method = user.two_factor_method === 'email' ? 'email' : 'totp'
 
     if (method === 'totp') {
@@ -914,10 +947,10 @@ router.post('/verify-2fa', async (req, res) => {
           message: 'Mã OTP Email không đúng hoặc đã hết hạn!',
         })
       }
-      await query(
-        `UPDATE NguoiDung SET email_otp_hash = NULL, email_otp_expires = NULL WHERE id = @id`,
-        { id: user.id }
-      )
+      await prisma.nguoiDung.update({
+        where: { id: user.id },
+        data: { email_otp_hash: null, email_otp_expires: null }
+      })
     }
 
     logAudit(req, 'XAC_THUC_2FA_THANH_CONG', `NguoiDung#${user.id}`, { method }, user)
@@ -952,15 +985,15 @@ router.post('/change-password', verifyToken, async (req, res) => {
   }
 
   try {
-    const userRes = await query(
-      `SELECT id, mat_khau_hash FROM NguoiDung WHERE id = @id AND dang_hoat_dong = 1`,
-      { id: req.user.id }
-    )
-    if (!userRes.recordset.length) {
+    const userRecord = await prisma.nguoiDung.findFirst({
+      where: { id: Number(req.user.id), dang_hoat_dong: true },
+      select: { id: true, mat_khau_hash: true }
+    })
+    if (!userRecord) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản!' })
     }
 
-    const currentHash = userRes.recordset[0].mat_khau_hash
+    const currentHash = userRecord.mat_khau_hash
     const oldMatch = await bcrypt.compare(mat_khau_cu, currentHash)
     if (!oldMatch) {
       return res.status(401).json({
@@ -977,15 +1010,14 @@ router.post('/change-password', verifyToken, async (req, res) => {
       })
     }
 
-    const historyRes = await query(
-      `SELECT mat_khau_hash FROM LichSuMatKhau
-       WHERE id_nguoi_dung = @id
-       ORDER BY ngay_tao DESC
-       LIMIT ${PASSWORD_HISTORY_LIMIT}`,
-      { id: req.user.id }
-    )
+    const historyRows = await prisma.lichSuMatKhau.findMany({
+      where: { id_nguoi_dung: Number(req.user.id) },
+      orderBy: { ngay_tao: 'desc' },
+      take: PASSWORD_HISTORY_LIMIT,
+      select: { mat_khau_hash: true }
+    })
 
-    for (const row of historyRes.recordset) {
+    for (const row of historyRows) {
       if (await bcrypt.compare(mat_khau_moi, row.mat_khau_hash)) {
         return res.status(400).json({
           success: false,
@@ -995,17 +1027,14 @@ router.post('/change-password', verifyToken, async (req, res) => {
     }
 
     const newHash = await bcrypt.hash(mat_khau_moi, SALT_ROUNDS)
-    await query(
-      `UPDATE NguoiDung
-       SET mat_khau_hash = @newHash, ngay_doi_mat_khau = NOW()
-       WHERE id = @id`,
-      { newHash, id: req.user.id }
-    )
+    await prisma.nguoiDung.update({
+      where: { id: Number(req.user.id) },
+      data: { mat_khau_hash: newHash, ngay_doi_mat_khau: new Date() }
+    })
 
-    await query(
-      `INSERT INTO LichSuMatKhau (id_nguoi_dung, mat_khau_hash) VALUES (@id, @hash)`,
-      { id: req.user.id, hash: newHash }
-    )
+    await prisma.lichSuMatKhau.create({
+      data: { id_nguoi_dung: Number(req.user.id), mat_khau_hash: newHash }
+    })
 
     logAudit(req, 'DOI_MAT_KHAU', `NguoiDung#${req.user.id}`)
     return res.json({
@@ -1048,12 +1077,10 @@ router.post('/2fa/enable', verifyToken, requireAdmin, async (req, res) => {
 
   try {
     if (method === 'email') {
-      await query(
-        `UPDATE NguoiDung
-         SET two_factor_enabled = 1, two_factor_method = 'email', two_factor_secret = NULL
-         WHERE id = @id`,
-        { id: req.user.id }
-      )
+      await prisma.nguoiDung.update({
+        where: { id: Number(req.user.id) },
+        data: { two_factor_enabled: true, two_factor_method: 'email', two_factor_secret: null }
+      })
       return res.json({
         success: true,
         message: 'Đã bật xác thực 2FA qua Email OTP!',
@@ -1076,12 +1103,10 @@ router.post('/2fa/enable', verifyToken, requireAdmin, async (req, res) => {
       })
     }
 
-    await query(
-      `UPDATE NguoiDung
-       SET two_factor_enabled = 1, two_factor_method = 'totp', two_factor_secret = @secret
-       WHERE id = @id`,
-      { secret, id: req.user.id }
-    )
+    await prisma.nguoiDung.update({
+      where: { id: Number(req.user.id) },
+      data: { two_factor_enabled: true, two_factor_method: 'totp', two_factor_secret: secret }
+    })
 
     return res.json({
       success: true,
@@ -1105,24 +1130,27 @@ router.post('/2fa/disable', verifyToken, requireAdmin, async (req, res) => {
   }
 
   try {
-    const userRes = await query(
-      `SELECT id, mat_khau_hash FROM NguoiDung WHERE id = @id`,
-      { id: req.user.id }
-    )
-    if (!userRes.recordset.length) {
+    const userRecord = await prisma.nguoiDung.findUnique({
+      where: { id: Number(req.user.id) },
+      select: { id: true, mat_khau_hash: true }
+    })
+    if (!userRecord) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản!' })
     }
-    const isMatch = await bcrypt.compare(mat_khau, userRes.recordset[0].mat_khau_hash)
+    const isMatch = await bcrypt.compare(mat_khau, userRecord.mat_khau_hash)
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Mật khẩu xác nhận không đúng!' })
     }
 
-    await query(
-      `UPDATE NguoiDung
-       SET two_factor_enabled = 0, two_factor_secret = NULL, email_otp_hash = NULL, email_otp_expires = NULL
-       WHERE id = @id`,
-      { id: req.user.id }
-    )
+    await prisma.nguoiDung.update({
+      where: { id: Number(req.user.id) },
+      data: {
+        two_factor_enabled: false,
+        two_factor_secret: null,
+        email_otp_hash: null,
+        email_otp_expires: null
+      }
+    })
 
     return res.json({
       success: true,
@@ -1151,18 +1179,26 @@ router.get('/me', async (req, res) => {
   try {
     const decoded = jwt.verify(token, getJwtSecret())
 
-    const result = await query(
-      `SELECT id, email, ho_ten, vai_tro, anh_dai_dien, so_dien_thoai, ngay_tao,
-              ngay_doi_mat_khau, two_factor_enabled, two_factor_method
-       FROM NguoiDung WHERE id = @id AND dang_hoat_dong = 1`,
-      { id: decoded.id }
-    )
+    const user = await prisma.nguoiDung.findFirst({
+      where: { id: Number(decoded.id), dang_hoat_dong: true },
+      select: {
+        id: true,
+        email: true,
+        ho_ten: true,
+        vai_tro: true,
+        anh_dai_dien: true,
+        so_dien_thoai: true,
+        ngay_tao: true,
+        ngay_doi_mat_khau: true,
+        two_factor_enabled: true,
+        two_factor_method: true
+      }
+    })
 
-    if (!result.recordset.length) {
+    if (!user) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản!' })
     }
 
-    const user = result.recordset[0]
     const laAdmin = ADMIN_ROLES.includes(user.vai_tro)
     const passwordAgeDays = getPasswordAgeDays(user.ngay_doi_mat_khau)
     const passwordExpired = laAdmin && isPasswordExpired(user.ngay_doi_mat_khau)
@@ -1192,13 +1228,22 @@ router.get('/me', async (req, res) => {
 router.get('/audit-logs', verifyToken, requireAdmin, async (req, res) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200)
-    const result = await query(
-      `SELECT id, id_nguoi_dung, email, vai_tro, hanh_dong, doi_tuong, chi_tiet, ip_address, ngay_tao
-       FROM NhatKyHeThong
-       ORDER BY ngay_tao DESC
-       LIMIT ${limit}`
-    )
-    return res.json({ success: true, logs: result.recordset })
+    const logs = await prisma.nhatKyHeThong.findMany({
+      select: {
+        id: true,
+        id_nguoi_dung: true,
+        email: true,
+        vai_tro: true,
+        hanh_dong: true,
+        doi_tuong: true,
+        chi_tiet: true,
+        ip_address: true,
+        ngay_tao: true
+      },
+      orderBy: { ngay_tao: 'desc' },
+      take: limit
+    })
+    return res.json({ success: true, logs })
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Lỗi tải nhật ký hệ thống!' })
   }

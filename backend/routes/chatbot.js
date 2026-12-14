@@ -2,7 +2,7 @@ const express = require('express')
 const router = express.Router()
 const jwt = require('jsonwebtoken')
 const { GoogleGenerativeAI, SchemaType } = require('@google/generative-ai')
-const { query } = require('../db')
+const { prisma, query } = require('../db')
 const { getJwtSecret } = require('../utils/security')
 const {
   DEFAULT_SHIPPING_FEE,
@@ -212,26 +212,30 @@ router.post('/chat', async (req, res) => {
   try {
     const { user: authUser, tokenExpired } = await resolveOptionalAuthUser(req)
 
-    const productsResult = await query(`
-      SELECT 
-        s.id,
-        s.ten_san_pham,
-        s.gia_ban,
-        s.so_luong_kho,
-        d.ten_danh_muc,
-        (
-          SELECT a.duong_dan_anh
-          FROM AnhSanPham a
-          WHERE a.id_san_pham = s.id
-          ORDER BY a.la_anh_chinh DESC, a.id ASC
-          LIMIT 1
-        ) AS anh_bia
-      FROM SanPham s 
-      JOIN DanhMuc d ON s.id_danh_muc = d.id 
-      WHERE s.trang_thai NOT IN ('Ẩn', 'Hết hàng')
-    `)
+    const rows = await prisma.sanPham.findMany({
+      where: { trang_thai: { notIn: ['Ẩn', 'Hết hàng'] } },
+      select: {
+        id: true,
+        ten_san_pham: true,
+        gia_ban: true,
+        so_luong_kho: true,
+        danh_muc: { select: { ten_danh_muc: true } },
+        anh_san_pham_list: {
+          orderBy: [{ la_anh_chinh: 'desc' }, { id: 'asc' }],
+          take: 1,
+          select: { duong_dan_anh: true },
+        },
+      },
+    })
 
-    const allProducts = productsResult.recordset
+    const allProducts = rows.map((p) => ({
+      id: p.id,
+      ten_san_pham: p.ten_san_pham,
+      gia_ban: Number(p.gia_ban),
+      so_luong_kho: p.so_luong_kho,
+      ten_danh_muc: p.danh_muc?.ten_danh_muc || 'Cây cảnh',
+      anh_bia: p.anh_san_pham_list[0]?.duong_dan_anh || null,
+    }))
 
     const productList = allProducts
       .map(

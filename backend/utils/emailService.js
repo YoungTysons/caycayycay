@@ -68,6 +68,7 @@ function writeEmailLog(entry) {
 
 function buildOrderEmailHtml({
   orderId,
+  maDonHang,
   customerName,
   customerPhone,
   address,
@@ -76,6 +77,7 @@ function buildOrderEmailHtml({
   paymentMethod,
   estimatedDeliveryDate,
 }) {
+  const orderCodeDisplay = maDonHang || `#${orderId}`;
   const rowsHtml = cartItems
     .map(
       (item) => `
@@ -98,7 +100,7 @@ function buildOrderEmailHtml({
     <div style="max-width:600px; margin:0 auto; background:#ffffff; border-radius:16px; overflow:hidden; border:1px solid #dde4de;">
       <div style="background:#1B4332; padding:24px 28px; color:#ffffff;">
         <h1 style="margin:0; font-size:22px; letter-spacing:0.3px;">Aether Plant Shop</h1>
-        <p style="margin:6px 0 0; font-size:14px; color:#c1ecd4;">Xác nhận đơn hàng #${orderId} thành công</p>
+        <p style="margin:6px 0 0; font-size:14px; color:#c1ecd4;">Xác nhận đơn hàng ${escapeHtml(orderCodeDisplay)} thành công</p>
       </div>
 
       <div style="padding:24px 28px;">
@@ -108,6 +110,9 @@ function buildOrderEmailHtml({
         </p>
 
         <div style="background:#ebf3ec; border-left:4px solid #1B4332; border-radius:8px; padding:14px 16px; margin-bottom:20px;">
+          <p style="margin:0 0 6px; font-size:14px; color:#0e3727;">
+            <strong>Mã đơn hàng:</strong> <span style="font-family:monospace; font-size:15px; color:#1B4332; font-weight:700;">${escapeHtml(orderCodeDisplay)}</span>
+          </p>
           <p style="margin:0 0 6px; font-size:14px; color:#0e3727;">
             <strong>Dự kiến giao hàng:</strong> <span style="font-size:15px; color:#1B4332;">${estimatedDeliveryDate}</span>
           </p>
@@ -148,6 +153,7 @@ function buildOrderEmailHtml({
 
 async function sendOrderConfirmationEmail({
   orderId,
+  maDonHang,
   toEmail,
   customerName,
   customerPhone,
@@ -171,9 +177,11 @@ async function sendOrderConfirmationEmail({
     return res;
   }
 
-  const subject = `[Aether Plant Shop] Xác nhận đơn hàng #${orderId} - Dự kiến giao ${delivery.formatted}`;
+  const orderCodeDisplay = maDonHang || `#${orderId}`;
+  const subject = `[Aether Plant Shop] Xác nhận đơn hàng ${orderCodeDisplay} - Dự kiến giao ${delivery.formatted}`;
   const html = buildOrderEmailHtml({
     orderId,
+    maDonHang,
     customerName,
     customerPhone,
     address,
@@ -640,6 +648,9 @@ async function sendTransferThankYouAndCareEmail({
         </p>
 
         <div style="background:#ebf3ec; border-left:4px solid #1B4332; border-radius:8px; padding:14px 16px; margin-bottom:20px;">
+          <p style="margin:0 0 6px; font-size:14px; color:#0e3727;">
+            <strong>Mã đơn hàng:</strong> <span style="font-family:monospace; font-size:15px; color:#1B4332; font-weight:700;">${escapeHtml(orderCodeDisplay)}</span>
+          </p>
           <p style="margin:0 0 6px; font-size:14px; color:#0e3727;">
             <strong>Trạng thái thanh toán:</strong> <span style="color:#15803d; font-weight:700;">Đã thanh toán (Chuyển khoản)</span>
           </p>
