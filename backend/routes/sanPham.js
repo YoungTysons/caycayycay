@@ -3,6 +3,7 @@ const router = express.Router()
 const { query } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
 const { logAudit } = require('../utils/auditLogger')
+const { scanAndSyncNewPlantToHandbook } = require('../utils/handbookSync')
 
 // GET /api/san-pham - Lấy tất cả sản phẩm (bao gồm mọi trạng thái cho Admin)
 router.get('/', async (req, res) => {
@@ -269,6 +270,7 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
     gia_ban, gia_cu, gia_nhap,
     chat_lieu_chau, don_vi, nhan_san_pham,
     so_luong_kho, so_luong_toi_thieu, mo_ta,
+    huong_dan_cham_soc,
     anh_bia  // URL ảnh (nếu có)
   } = req.body
 
@@ -286,6 +288,7 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
 
   // Tự tạo SKU nếu không truyền lên
   const sku = ma_sku || 'SP' + Date.now()
+  const catId = id_danh_muc ? parseInt(id_danh_muc, 10) : null
 
   try {
     const result = await query(`
@@ -293,17 +296,17 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
         (ten_san_pham, duong_dan_seo, ma_sku, id_danh_muc,
          gia_ban, gia_cu, gia_nhap,
          chat_lieu_chau, don_vi, nhan_san_pham,
-         so_luong_kho, so_luong_toi_thieu, mo_ta, trang_thai)
+         so_luong_kho, so_luong_toi_thieu, mo_ta, huong_dan_cham_soc, trang_thai)
       VALUES 
         (@ten_san_pham, @slug, @sku, @id_danh_muc,
          @gia_ban, @gia_cu, @gia_nhap,
          @chat_lieu_chau, @don_vi, @nhan_san_pham,
-         @so_luong_kho, @so_luong_toi_thieu, @mo_ta, 'Đang bán')
+         @so_luong_kho, @so_luong_toi_thieu, @mo_ta, @huong_dan_cham_soc, 'Đang bán')
     `, {
       ten_san_pham,
       slug,
       sku,
-      id_danh_muc: id_danh_muc ? parseInt(id_danh_muc) : null,
+      id_danh_muc: catId,
       gia_ban: Number(gia_ban),
       gia_cu: gia_cu ? Number(gia_cu) : null,
       gia_nhap: gia_nhap ? Number(gia_nhap) : 0,
@@ -313,6 +316,7 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
       so_luong_kho: parseInt(so_luong_kho) || 0,
       so_luong_toi_thieu: parseInt(so_luong_toi_thieu) || 5,
       mo_ta: mo_ta || '',
+      huong_dan_cham_soc: huong_dan_cham_soc || null,
     })
 
     const newId = result.insertId
@@ -325,10 +329,64 @@ router.post('/', verifyToken, requireAdmin, async (req, res) => {
       `, { id: newId, url: anh_bia })
     }
 
-    res.status(201).json({ message: 'Thêm sản phẩm thành công!', id: newId })
+    // Quét AI & cập nhật cẩm nang chăm sóc cây (c_m_nang_ch_m_s_c_t_v_n_c_y_c_nh_aetherplant.md)
+    let handbookSync = null
+    try {
+      let categoryName = ''
+      if (catId) {
+        const catRes = await query(`SELECT ten_danh_muc FROM DanhMuc WHERE id = @id`, { id: catId })
+        categoryName = catRes.recordset[0]?.ten_danh_muc || ''
+      }
+      handbookSync = await scanAndSyncNewPlantToHandbook({
+        productId: newId,
+        sku,
+        ten_san_pham,
+        categoryName,
+        mo_ta: mo_ta || '',
+        huong_dan_cham_soc: huong_dan_cham_soc || '',
+      })
+    } catch (syncErr) {
+      console.error('[SanPham/HandbookSync] Error:', syncErr.message)
+      handbookSync = { added: false, error: syncErr.message }
+    }
+
+    res.status(201).json({
+      message: 'Thêm sản phẩm thành công!',
+      id: newId,
+      handbookSync,
+    })
   } catch (err) {
     console.error(err)
     res.status(500).json({ error: err.message || 'Lỗi thêm sản phẩm' })
+  }
+})
+
+// POST /api/san-pham/:id/sync-handbook - [ADMIN] Cho AI quét lại 1 cây và thêm vào cẩm nang MD
+router.post('/:id/sync-handbook', verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const prodRes = await query(`
+      SELECT s.id, s.ten_san_pham, s.ma_sku, s.mo_ta, s.huong_dan_cham_soc, d.ten_danh_muc
+      FROM SanPham s
+      LEFT JOIN DanhMuc d ON d.id = s.id_danh_muc
+      WHERE s.id = @id
+    `, { id: req.params.id })
+
+    if (!prodRes.recordset.length) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy sản phẩm!' })
+    }
+    const p = prodRes.recordset[0]
+    const syncRes = await scanAndSyncNewPlantToHandbook({
+      productId: p.id,
+      sku: p.ma_sku,
+      ten_san_pham: p.ten_san_pham,
+      categoryName: p.ten_danh_muc || '',
+      mo_ta: p.mo_ta || '',
+      huong_dan_cham_soc: p.huong_dan_cham_soc || '',
+    })
+    return res.json({ success: true, ...syncRes })
+  } catch (err) {
+    console.error('[SanPham/SyncHandbook] Error:', err.message)
+    return res.status(500).json({ success: false, message: 'Lỗi quét và cập nhật cẩm nang!' })
   }
 })
 
