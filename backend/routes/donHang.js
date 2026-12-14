@@ -2,7 +2,8 @@ const express = require('express')
 const router = express.Router()
 const { getPool, query } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
-const { sendOrderConfirmationEmail } = require('../utils/emailService')
+const { sendOrderConfirmationEmail, sendTransferThankYouAndCareEmail } = require('../utils/emailService')
+const { setupCareForOrder, activateCareOnDelivered, getOrderCareProfiles } = require('../utils/plantCareAgent')
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://duancaycanh.vercel.app'
 const { PayOS } = require("@payos/node");
 
@@ -76,8 +77,17 @@ router.get('/my-orders', verifyToken, async (req, res) => {
 // Xử lý thanh toán đơn hàng với Transaction
 // ─────────────────────────────────────────────────
 router.post('/checkout', verifyToken, async (req, res) => {
-  const { cartItems, totalAmount, dia_chi, phuong_thuc_thanh_toan, so_dien_thoai, ho_ten } = req.body
+  const {
+    cartItems,
+    totalAmount,
+    dia_chi,
+    phuong_thuc_thanh_toan,
+    so_dien_thoai,
+    ho_ten,
+    nhan_thong_bao_cham_soc,
+  } = req.body
   const userId = req.user.id
+  const enableCareAlerts = Boolean(nhan_thong_bao_cham_soc)
 
   if (!cartItems || cartItems.length === 0) {
     return res.status(400).json({ success: false, message: 'Giỏ hàng của bạn đang trống!' })
@@ -95,18 +105,22 @@ router.post('/checkout', verifyToken, async (req, res) => {
     await conn.beginTransaction()
     transactionActive = true
 
-    // Nếu là chuyển khoản thì để 'Chờ thanh toán', nếu là COD thì để 'Chờ xác nhận'
-    const initialStatus = phuong_thuc_thanh_toan === 'Chuyển khoản' ? 'Chờ thanh toán' : 'Chờ xác nhận'
+    // Nếu là chuyển khoản thì để 'Chờ thanh toán' + PaymentStatus = 'Pending' (chưa gửi mail cho đến khi thanh toán xong)
+    const isTransfer = phuong_thuc_thanh_toan === 'Chuyển khoản'
+    const initialStatus = isTransfer ? 'Chờ thanh toán' : 'Chờ xác nhận'
+    const initialPaymentStatus = isTransfer ? 'Pending' : 'COD'
 
     const orderResult = await query(`
-      INSERT INTO DonHang (id_nguoi_dung, tong_tien_hang, dia_chi_giao_hang, phuong_thuc_thanh_toan, trang_thai_don_hang, ngay_dat)
-      VALUES (@userId, @totalAmount, @address, @paymentMethod, @status, UTC_TIMESTAMP())
+      INSERT INTO DonHang (id_nguoi_dung, tong_tien_hang, dia_chi_giao_hang, phuong_thuc_thanh_toan, trang_thai_don_hang, PaymentStatus, nhan_thong_bao_cham_soc, ngay_dat)
+      VALUES (@userId, @totalAmount, @address, @paymentMethod, @status, @paymentStatus, @enableCare, UTC_TIMESTAMP())
     `, {
       userId,
       totalAmount: Number(totalAmount),
       address: dia_chi,
       paymentMethod: phuong_thuc_thanh_toan || 'COD',
       status: initialStatus,
+      paymentStatus: initialPaymentStatus,
+      enableCare: enableCareAlerts ? 1 : 0,
     }, conn)
 
     const orderId = orderResult.insertId
@@ -159,35 +173,37 @@ router.post('/checkout', verifyToken, async (req, res) => {
     transactionActive = false
     conn.release()
 
-    // --- GỬI GMAIL XÁC NHẬN ĐƠN HÀNG & NGÀY DỰ KIẾN GIAO HÀNG ---
+    // --- GỬI GMAIL XÁC NHẬN ĐƠN HÀNG (Chỉ gửi ngay với COD; Chuyển khoản sẽ kiểm tra PaymentStatus = 'Paid' rồi mới gửi lời cảm ơn + chăm sóc cây) ---
     let emailResult = null
-    try {
-      let customerPhone = (so_dien_thoai || '').trim()
-      let customerName = (ho_ten || '').trim()
-      let customerEmail = (req.user?.email || '').trim()
+    if (!isTransfer) {
+      try {
+        let customerPhone = (so_dien_thoai || '').trim()
+        let customerName = (ho_ten || '').trim()
+        let customerEmail = (req.user?.email || '').trim()
 
-      const userRes = await query(
-        'SELECT email, ho_ten, so_dien_thoai FROM NguoiDung WHERE id = @userId',
-        { userId }
-      )
-      if (userRes.recordset.length > 0) {
-        customerEmail = customerEmail || userRes.recordset[0].email || ''
-        customerPhone = customerPhone || userRes.recordset[0].so_dien_thoai || ''
-        customerName = customerName || userRes.recordset[0].ho_ten || ''
+        const userRes = await query(
+          'SELECT email, ho_ten, so_dien_thoai FROM NguoiDung WHERE id = @userId',
+          { userId }
+        )
+        if (userRes.recordset.length > 0) {
+          customerEmail = customerEmail || userRes.recordset[0].email || ''
+          customerPhone = customerPhone || userRes.recordset[0].so_dien_thoai || ''
+          customerName = customerName || userRes.recordset[0].ho_ten || ''
+        }
+
+        emailResult = await sendOrderConfirmationEmail({
+          orderId,
+          toEmail: customerEmail,
+          customerName,
+          customerPhone,
+          address: dia_chi,
+          cartItems,
+          totalAmount,
+          paymentMethod: phuong_thuc_thanh_toan || 'COD',
+        })
+      } catch (emailErr) {
+        console.error('Lỗi gửi Gmail xác nhận đơn hàng:', emailErr.message)
       }
-
-      emailResult = await sendOrderConfirmationEmail({
-        orderId,
-        toEmail: customerEmail,
-        customerName,
-        customerPhone,
-        address: dia_chi,
-        cartItems,
-        totalAmount,
-        paymentMethod: phuong_thuc_thanh_toan || 'COD',
-      })
-    } catch (emailErr) {
-      console.error('Lỗi gửi Gmail xác nhận đơn hàng:', emailErr.message)
     }
 
     // --- THÊM THÔNG BÁO TỚI NGƯỜI DÙNG ---
@@ -219,6 +235,16 @@ router.post('/checkout', verifyToken, async (req, res) => {
         `, { ma: maThu, moTa: moTaThu, soTien: totalAmount })
       } catch (thuChiErr) {
         console.error('Lỗi ghi thu chi COD:', thuChiErr)
+      }
+    }
+
+    // --- LÊN LỊCH CHĂM SÓC CÂY & GỬI CẨM NANG (nếu khách chọn bật khi thanh toán COD) ---
+    let careScheduleResult = null
+    if (enableCareAlerts && phuong_thuc_thanh_toan !== 'Chuyển khoản') {
+      try {
+        careScheduleResult = await setupCareForOrder({ orderId, sendGuideNow: true })
+      } catch (careErr) {
+        console.error('Lỗi tạo lịch chăm sóc cây:', careErr.message)
       }
     }
 
@@ -281,7 +307,8 @@ router.post('/checkout', verifyToken, async (req, res) => {
       success: true,
       message: 'Đặt hàng thành công!',
       orderId,
-      emailNotification: emailResult
+      emailNotification: emailResult,
+      careSchedule: careScheduleResult,
     })
 
   } catch (err) {
@@ -331,6 +358,15 @@ router.put('/:id/status', verifyToken, requireAdmin, async (req, res) => {
       console.error('Lỗi tạo thông báo cập nhật status:', notifErr)
     }
 
+    try {
+      if (status === 'Đã giao') {
+        await activateCareOnDelivered(id)
+      } else if (status === 'Đã hủy' || status === 'Thanh toán thất bại') {
+        await query(`UPDATE LichChamSocCay SET trang_thai = 0 WHERE id_don_hang = @id`, { id })
+      }
+    } catch (careStatusErr) {
+      console.error('Lỗi cập nhật lịch chăm sóc theo status đơn:', careStatusErr.message)
+    }
 
     res.json({ success: true, message: 'Cập nhật trạng thái thành công' })
   } catch (err) {
@@ -435,6 +471,99 @@ router.get('/bank-info', async (req, res) => {
   }
 });
 
+// Xử lý khi đơn chuyển khoản được xác nhận thanh toán thành công (PaymentStatus -> 'Paid')
+async function processSuccessfulTransferPayment(orderId) {
+  const updRes = await query(
+    `UPDATE DonHang
+     SET trang_thai_don_hang = 'Chờ xác nhận',
+         PaymentStatus = 'Paid',
+         PaymentDate = UTC_TIMESTAMP()
+     WHERE id = @orderId
+       AND (PaymentStatus IS NULL OR UPPER(PaymentStatus) <> 'PAID')`,
+    { orderId }
+  )
+
+  // Tránh xử lý trùng khi cả polling (/status/:id) và webhook (/payment-webhook) cùng gọi
+  if (!updRes.rowsAffected?.[0]) {
+    return null
+  }
+
+  const orderRes = await query(
+    `SELECT d.id, d.id_nguoi_dung, d.tong_tien_hang, d.dia_chi_giao_hang,
+            d.PaymentStatus, d.nhan_thong_bao_cham_soc,
+            n.email, n.ho_ten, n.so_dien_thoai
+     FROM DonHang d
+     INNER JOIN NguoiDung n ON n.id = d.id_nguoi_dung
+     WHERE d.id = @orderId`,
+    { orderId }
+  )
+
+  if (!orderRes.recordset.length) return null
+  const order = orderRes.recordset[0]
+
+  // Kiểm tra chắc chắn cột thanh toán PaymentStatus đã là 'Paid' trước khi gửi mail
+  if (String(order.PaymentStatus || '').trim().toUpperCase() !== 'PAID') {
+    return null
+  }
+
+  const itemsRes = await query(
+    `SELECT c.id_san_pham AS id, c.so_luong AS quantity, c.gia_don_vi AS gia_ban, s.ten_san_pham
+     FROM ChiTietDonHang c
+     INNER JOIN SanPham s ON s.id = c.id_san_pham
+     WHERE c.id_don_hang = @orderId`,
+    { orderId }
+  )
+
+  try {
+    await query(
+      `INSERT INTO ThongBao (id_nguoi_dung, tieu_de, noi_dung, loai, ngay_tao)
+       VALUES (@uid, 'Thanh toán thành công', @msg, 'DonHang', UTC_TIMESTAMP())`,
+      {
+        uid: order.id_nguoi_dung,
+        msg: `Cảm ơn bạn đã chuyển khoản thành công đơn hàng #${orderId}! Chúng tôi đã gửi thông tin hướng dẫn chăm sóc cây qua Gmail của bạn.`,
+      }
+    )
+    const maThu = 'TN' + String(Date.now()).slice(-6) + orderId
+    await query(
+      `INSERT INTO ThuChi (ma_giao_dich, loai, danh_muc, mo_ta, so_tien, ngay_giao_dich)
+       VALUES (@ma, 'Thu', 'Bán hàng', @moTa, @soTien, UTC_DATE())`,
+      { ma: maThu, moTa: `Đơn hàng #${orderId} (Chuyển khoản)`, soTien: order.tong_tien_hang }
+    )
+  } catch (nErr) {
+    console.error('Lỗi thông báo/thu chi thanh toán chuyển khoản:', nErr.message)
+  }
+
+  let careScheduleRes = null
+  if (order.nhan_thong_bao_cham_soc) {
+    try {
+      careScheduleRes = await setupCareForOrder({ orderId, sendGuideNow: false })
+    } catch (careErr) {
+      console.error('Lỗi tạo lịch chăm sóc sau thanh toán:', careErr.message)
+    }
+  }
+
+  let emailResult = null
+  try {
+    const orderProfiles = await getOrderCareProfiles(orderId)
+    emailResult = await sendTransferThankYouAndCareEmail({
+      orderId,
+      toEmail: order.email,
+      customerName: order.ho_ten,
+      customerPhone: order.so_dien_thoai,
+      address: order.dia_chi_giao_hang,
+      cartItems: itemsRes.recordset || [],
+      totalAmount: order.tong_tien_hang,
+      careItems: orderProfiles.map((x) => x.profile),
+      hasDailySchedule: Boolean(order.nhan_thong_bao_cham_soc && careScheduleRes?.created > 0),
+      startDateFormatted: careScheduleRes?.startDateFormatted || '',
+    })
+  } catch (emailErr) {
+    console.error('Lỗi gửi Gmail cảm ơn & chăm sóc cây:', emailErr.message)
+  }
+
+  return { emailResult, careScheduleRes }
+}
+
 // [NEW] GET /api/don-hang/status/:id - Kiểm tra trạng thái đơn hàng (chỉ chủ đơn hoặc Admin)
 router.get('/status/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
@@ -462,34 +591,9 @@ router.get('/status/:id', verifyToken, async (req, res) => {
         
         if (paymentInfo.status === 'PAID' || paymentInfo.status === 'paid') {
           console.log(`💰 Xác nhận thanh toán THÀNH CÔNG cho đơn #${id}. Đang cập nhật DB...`);
-          await query(
-            `UPDATE DonHang SET 
-              trang_thai_don_hang = 'Chờ xác nhận', 
-              PaymentStatus = 'Paid', 
-              PaymentDate = UTC_TIMESTAMP() 
-             WHERE id = @id`, 
-            { id }
-          );
+          await processSuccessfulTransferPayment(id);
           order.trang_thai = 'Chờ xác nhận';
           order.status = 'Paid';
-          // Gửi thông báo thanh toán thành công
-          try {
-            const orderInfo = await query('SELECT id_nguoi_dung, tong_tien_hang FROM DonHang WHERE id = @id', { id })
-            if (orderInfo.recordset.length > 0) {
-              const uid = orderInfo.recordset[0].id_nguoi_dung
-              const tongTien = orderInfo.recordset[0].tong_tien_hang
-              await query(`
-                INSERT INTO ThongBao (id_nguoi_dung, tieu_de, noi_dung, loai, ngay_tao)
-                VALUES (@uid, 'Đặt hàng thành công', @msg, 'DonHang', UTC_TIMESTAMP())
-              `, { uid, msg: `Thanh toán đơn hàng #${id} đã được xác nhận. Chúng tôi sẽ xử lý và giao hàng sớm nhất!` })
-              // Ghi thu vào ThuChi khi CK xác nhận qua polling
-              const maThu = 'TN' + String(Date.now()).slice(-6) + id
-              await query(`
-                INSERT INTO ThuChi (ma_giao_dich, loai, danh_muc, mo_ta, so_tien, ngay_giao_dich)
-                VALUES (@ma, 'Thu', 'Bán hàng', @moTa, @soTien, UTC_DATE())
-              `, { ma: maThu, moTa: `Đơn hàng #${id} (Chuyển khoản)`, soTien: tongTien })
-            }
-          } catch (nErr) { console.error('Lỗi thông báo thanh toán:', nErr) }
         }
       } catch (payosErr) {
         console.error(`❌ Lỗi khi hỏi PayOS cho đơn #${id}:`, payosErr.message);
@@ -572,35 +676,15 @@ router.post('/payment-webhook', async (req, res) => {
 
     if (webhookData.description === 'success' || req.body.code === '00') {
       const payosOrderCode = webhookData.orderCode;
-
-      await query(
-        `UPDATE DonHang SET 
-          trang_thai_don_hang = 'Chờ xác nhận', 
-          PaymentStatus = 'Paid', 
-          PaymentDate = UTC_TIMESTAMP() 
-         WHERE PayOSOrderCode = @payosOrderCode`, 
+      const orderLookup = await query(
+        'SELECT id FROM DonHang WHERE PayOSOrderCode = @payosOrderCode LIMIT 1',
         { payosOrderCode }
       );
-      
-      console.log(`✅ Đã nhận thanh toán PayOS cho mã code #${payosOrderCode}`);
-
-      // Gửi thông báo thanh toán thành công qua webhook
-      try {
-        const orderInfo = await query('SELECT id, id_nguoi_dung, tong_tien_hang FROM DonHang WHERE PayOSOrderCode = @payosOrderCode', { payosOrderCode })
-        if (orderInfo.recordset.length > 0) {
-          const { id: oid, id_nguoi_dung: uid, tong_tien_hang: tongTien } = orderInfo.recordset[0]
-          await query(`
-            INSERT INTO ThongBao (id_nguoi_dung, tieu_de, noi_dung, loai, ngay_tao)
-            VALUES (@uid, 'Đặt hàng thành công', @msg, 'DonHang', UTC_TIMESTAMP())
-          `, { uid, msg: `Thanh toán đơn hàng #${oid} đã được xác nhận. Chúng tôi sẽ xử lý và giao hàng sớm nhất!` })
-          // Ghi thu vào ThuChi khi webhook xác nhận
-          const maThu = 'TN' + String(Date.now()).slice(-6) + oid
-          await query(`
-            INSERT INTO ThuChi (ma_giao_dich, loai, danh_muc, mo_ta, so_tien, ngay_giao_dich)
-            VALUES (@ma, 'Thu', 'Bán hàng', @moTa, @soTien, UTC_DATE())
-          `, { ma: maThu, moTa: `Đơn hàng #${oid} (Chuyển khoản)`, soTien: tongTien })
-        }
-      } catch (nErr) { console.error('Lỗi thông báo webhook:', nErr) }
+      if (orderLookup.recordset.length > 0) {
+        const oid = orderLookup.recordset[0].id;
+        await processSuccessfulTransferPayment(oid);
+        console.log(`✅ Đã nhận thanh toán PayOS cho đơn #${oid} (mã code #${payosOrderCode})`);
+      }
     }
 
     res.json({ success: true });

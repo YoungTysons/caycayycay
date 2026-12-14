@@ -58,6 +58,7 @@ function Checkout() {
   const [selectedShipping, setSelectedShipping] = useState(SHIPPING_METHODS[0])
   const [showShippingModal, setShowShippingModal] = useState(false)
   const [paymentMethod, setPaymentMethod] = useState('COD')
+  const [enableCareAlerts, setEnableCareAlerts] = useState(false)
 
   useEffect(() => {
     fetch('https://provinces.open-api.vn/api/p/')
@@ -364,6 +365,7 @@ function Checkout() {
       so_dien_thoai: customerPhone.trim(),
       dia_chi: resolvedAddress,
       phuong_thuc_thanh_toan: paymentMethod,
+      nhan_thong_bao_cham_soc: enableCareAlerts,
     }
 
     try {
@@ -869,6 +871,33 @@ function Checkout() {
                   </div>
                 </label>
               </fieldset>
+
+              {/* Opt-in Lịch chăm sóc cây tự động qua Gmail & Thời tiết */}
+              <label
+                htmlFor="care-alerts-checkbox"
+                className={`flex items-start gap-3 p-4 rounded-xl border cursor-pointer transition-colors ${
+                  enableCareAlerts
+                    ? 'border-primary bg-primary-container/25'
+                    : 'border-outline-variant bg-surface hover:border-primary/60'
+                }`}
+              >
+                <input
+                  id="care-alerts-checkbox"
+                  type="checkbox"
+                  checked={enableCareAlerts}
+                  onChange={(e) => setEnableCareAlerts(e.target.checked)}
+                  className="mt-1 h-4 w-4 rounded border-outline-variant text-primary focus:ring-primary"
+                />
+                <div className="flex flex-col gap-1">
+                  <span className="font-label text-label-lg text-on-surface flex items-center gap-1.5">
+                    <Icon name="notifications_active" className="text-primary text-[18px]" />
+                    Nhận thông báo lịch chăm sóc cây qua Gmail
+                  </span>
+                  <span className="font-body text-body-md text-on-surface-variant leading-relaxed">
+                    Gửi ngay cẩm nang chăm sóc cây bạn mua và tự động kiểm tra thời tiết tại địa chỉ giao hàng mỗi sáng (07:00) để nhắc lịch tưới phù hợp.
+                  </span>
+                </div>
+              </label>
 
               {/* CTA */}
               <button

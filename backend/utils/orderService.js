@@ -299,15 +299,18 @@ async function createOrderFromChatbot({
 
     const totalAmount = itemsTotal + Number(shippingFee || 0)
 
+    const initialPaymentStatus = normalizedPayment === 'Chuyển khoản' ? 'Pending' : 'COD'
+
     const orderInsert = await query(
-      `INSERT INTO DonHang (id_nguoi_dung, tong_tien_hang, dia_chi_giao_hang, phuong_thuc_thanh_toan, trang_thai_don_hang, ngay_dat)
-       VALUES (@userId, @totalAmount, @address, @paymentMethod, @status, UTC_TIMESTAMP())`,
+      `INSERT INTO DonHang (id_nguoi_dung, tong_tien_hang, dia_chi_giao_hang, phuong_thuc_thanh_toan, trang_thai_don_hang, PaymentStatus, ngay_dat)
+       VALUES (@userId, @totalAmount, @address, @paymentMethod, @status, @paymentStatus, UTC_TIMESTAMP())`,
       {
         userId,
         totalAmount,
         address: finalAddress,
         paymentMethod: normalizedPayment,
         status: initialStatus,
+        paymentStatus: initialPaymentStatus,
       },
       conn
     )
@@ -350,19 +353,21 @@ async function createOrderFromChatbot({
 
     const totalAmountFinal = itemsTotal + Number(shippingFee || 0)
     let emailResult = null
-    try {
-      emailResult = await sendOrderConfirmationEmail({
-        orderId,
-        toEmail: userEmail || '',
-        customerName: finalName,
-        customerPhone: finalPhone,
-        address: finalAddress,
-        cartItems: resolvedItems,
-        totalAmount: totalAmountFinal,
-        paymentMethod: normalizedPayment,
-      })
-    } catch (emailErr) {
-      console.error('[Chatbot Order] Email error:', emailErr.message)
+    if (normalizedPayment !== 'Chuyển khoản') {
+      try {
+        emailResult = await sendOrderConfirmationEmail({
+          orderId,
+          toEmail: userEmail || '',
+          customerName: finalName,
+          customerPhone: finalPhone,
+          address: finalAddress,
+          cartItems: resolvedItems,
+          totalAmount: totalAmountFinal,
+          paymentMethod: normalizedPayment,
+        })
+      } catch (emailErr) {
+        console.error('[Chatbot Order] Email error:', emailErr.message)
+      }
     }
 
     try {

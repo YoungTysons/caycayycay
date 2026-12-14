@@ -5,8 +5,8 @@ async function ensureColumn(tableName, columnName, columnDef) {
     `SELECT COUNT(*) AS cnt
      FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE()
-       AND TABLE_NAME = @tableName
-       AND COLUMN_NAME = @columnName`,
+       AND LOWER(TABLE_NAME) = LOWER(@tableName)
+       AND LOWER(COLUMN_NAME) = LOWER(@columnName)`,
     { tableName, columnName }
   )
   if (!res.recordset[0] || Number(res.recordset[0].cnt) === 0) {
@@ -30,6 +30,7 @@ async function ensureSecuritySchema() {
     await ensureColumn('NguoiDung', 'email_otp_hash', 'VARCHAR(128) NULL')
     await ensureColumn('NguoiDung', 'email_otp_expires', 'DATETIME NULL')
     await ensureColumn('NguoiDung', 'google_id', 'VARCHAR(128) NULL')
+    await ensureColumn('DonHang', 'nhan_thong_bao_cham_soc', 'TINYINT(1) NOT NULL DEFAULT 0')
 
     await query(`
       CREATE TABLE IF NOT EXISTS LichSuMatKhau (
@@ -67,6 +68,31 @@ async function ensureSecuritySchema() {
         used TINYINT(1) NOT NULL DEFAULT 0,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_email_purpose (email, purpose, expires_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `)
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS LichChamSocCay (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        id_don_hang INT NOT NULL,
+        id_nguoi_dung INT NOT NULL,
+        id_san_pham INT NOT NULL,
+        ten_san_pham VARCHAR(255) NOT NULL,
+        ma_sku VARCHAR(50) NULL,
+        nhom_cay VARCHAR(50) NOT NULL DEFAULT 'Trong nhà',
+        email_nhan VARCHAR(255) NOT NULL,
+        dia_chi_giao_hang VARCHAR(500) NOT NULL,
+        tan_suat_ngay INT NOT NULL DEFAULT 3,
+        ngay_bat_dau DATE NOT NULL,
+        ngay_nhac_tiep_theo DATE NOT NULL,
+        lan_nhac_cuoi DATE NULL,
+        trang_thai TINYINT(1) NOT NULL DEFAULT 1,
+        ghi_chu_thoi_tiet VARCHAR(500) NULL,
+        ngay_tao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        ngay_cap_nhat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_care_order_product (id_don_hang, id_san_pham),
+        INDEX idx_care_due (trang_thai, ngay_nhac_tiep_theo),
+        INDEX idx_care_user (id_nguoi_dung)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `)
 

@@ -6,6 +6,7 @@ const { ipKeyGenerator } = require('express-rate-limit')
 const { securityLogger } = require('./middleware/securityLogger')
 require('dotenv').config()
 const { ensureSecuritySchema } = require('./utils/securityMigration')
+const { startPlantCareScheduler } = require('./utils/plantCareAgent')
 const { wafMiddleware } = require('./middleware/wafMiddleware')
 
 const app = express()
@@ -159,6 +160,7 @@ app.use('/api/experts',       require('./routes/experts'))
 app.use('/api/notifications', require('./routes/notifications'))
 app.use('/api/thu-chi',       require('./routes/thuChi'))
 app.use('/api/vouchers',      require('./routes/vouchers'))
+app.use('/api/care-schedules', require('./routes/careSchedules'))
 
 // ─── Health check ───
 app.get('/', (req, res) => {
@@ -182,6 +184,7 @@ app.use((err, req, res, next) => {
 
 // ─── Start ───
 ensureSecuritySchema().then(() => {
+  startPlantCareScheduler()
   app.listen(PORT, () => {
     console.log(`🚀 Server chạy tại http://localhost:${PORT}`)
   })
