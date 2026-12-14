@@ -57,6 +57,19 @@ async function ensureSecuritySchema() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `)
 
+    await query(`
+      CREATE TABLE IF NOT EXISTS EmailOtpCodes (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        email VARCHAR(255) NOT NULL,
+        purpose VARCHAR(40) NOT NULL,
+        otp_hash VARCHAR(128) NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used TINYINT(1) NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_email_purpose (email, purpose, expires_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `)
+
     // Khởi tạo ngay_doi_mat_khau cho các tài khoản cũ nếu đang NULL
     await query(`
       UPDATE NguoiDung

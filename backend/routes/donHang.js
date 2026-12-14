@@ -1,8 +1,9 @@
 const express = require('express')
 const router = express.Router()
 const { getPool, query } = require('../db')
-const { verifyToken } = require('../middleware/authMiddleware')
+const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
 const { sendOrderConfirmationEmail } = require('../utils/emailService')
+const FRONTEND_URL = process.env.FRONTEND_URL || 'https://duancaycanh.vercel.app'
 const { PayOS } = require("@payos/node");
 
 // Khởi tạo PayOS an toàn (Bản 2.x dùng Object)
@@ -25,7 +26,7 @@ try {
 // ─────────────────────────────────────────────────
 // 1. [ADMIN] GET /api/don-hang - Lấy tất cả đơn hàng
 // ─────────────────────────────────────────────────
-router.get('/', async (req, res) => {
+router.get('/', verifyToken, requireAdmin, async (req, res) => {
   try {
     const result = await query(`
       SELECT 
@@ -243,8 +244,8 @@ router.post('/checkout', verifyToken, async (req, res) => {
             quantity: item.quantity,
             price: Number(item.gia_ban)
           })),
-          returnUrl: `http://localhost:5173/my-orders`,
-          cancelUrl: `http://localhost:5173/checkout`,
+          returnUrl: `${FRONTEND_URL}/my-orders`,
+          cancelUrl: `${FRONTEND_URL}/checkout`,
           expiredAt: Math.floor(Date.now() / 1000) + 600
         };
 
@@ -300,7 +301,7 @@ router.post('/checkout', verifyToken, async (req, res) => {
 // ─────────────────────────────────────────────────
 // 3. [ADMIN] PUT /api/don-hang/:id/status - Cập nhật trạng thái
 // ─────────────────────────────────────────────────
-router.put('/:id/status', async (req, res) => {
+router.put('/:id/status', verifyToken, requireAdmin, async (req, res) => {
   const { status } = req.body
   const id = req.params.id
   console.log(`[Admin] Cập nhật trạng thái đơn hàng ${id} thành: ${status}`)
@@ -355,9 +356,9 @@ router.get('/vouchers', async (req, res) => {
   }
 })
 
-// [NEW] GET /api/don-hang/checkout-data - Chuẩn bị dữ liệu thanh toán
-router.get('/checkout-data', async (req, res) => {
-  const userId = req.query.userId || 1;
+// [NEW] GET /api/don-hang/checkout-data - Chuẩn bị dữ liệu thanh toán (chỉ lấy user đang đăng nhập)
+router.get('/checkout-data', verifyToken, async (req, res) => {
+  const userId = req.user.id;
   try {
     const userRes = await query(
       `SELECT ho_ten, so_dien_thoai, dia_chi, so_cccd, ngay_sinh, gioi_tinh, que_quan
@@ -433,18 +434,22 @@ router.get('/bank-info', async (req, res) => {
   }
 });
 
-// [NEW] GET /api/don-hang/status/:id - Kiểm tra trạng thái đơn hàng (Dùng cho Polling thanh toán)
-router.get('/status/:id', async (req, res) => {
+// [NEW] GET /api/don-hang/status/:id - Kiểm tra trạng thái đơn hàng (chỉ chủ đơn hoặc Admin)
+router.get('/status/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
+  const isAdmin = ['Admin', 'Admin Tổng'].includes(req.user.vai_tro);
   try {
     // 1. Kiểm tra trong DB trước
-    let result = await query("SELECT trang_thai_don_hang as trang_thai, PaymentStatus as status, PayOSOrderCode FROM DonHang WHERE id = @id", { id });
+    let result = await query("SELECT id_nguoi_dung, trang_thai_don_hang as trang_thai, PaymentStatus as status, PayOSOrderCode FROM DonHang WHERE id = @id", { id });
     
     if (!result.recordset || result.recordset.length === 0) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
     }
 
     let order = result.recordset[0];
+    if (!isAdmin && Number(order.id_nguoi_dung) !== Number(req.user.id)) {
+      return res.status(403).json({ error: 'Bạn không có quyền xem đơn hàng này!' });
+    }
     console.log(`📊 Đang kiểm tra đơn #${id}: Trạng thái DB = ${order.trang_thai}, Code = ${order.PayOSOrderCode}`);
 
     // 2. Nếu trong DB vẫn là "Chờ thanh toán", hãy hỏi trực tiếp PayOS cho chắc
@@ -498,8 +503,9 @@ router.get('/status/:id', async (req, res) => {
 });
 
 // [NEW] POST /api/don-hang/create-payment-link - Tạo link thanh toán PayOS
-router.post('/create-payment-link', async (req, res) => {
+router.post('/create-payment-link', verifyToken, async (req, res) => {
   const { orderId } = req.body;
+  const isAdmin = ['Admin', 'Admin Tổng'].includes(req.user.vai_tro);
 
   try {
     // 1. Lấy thông tin đơn hàng từ DB
@@ -509,6 +515,9 @@ router.post('/create-payment-link', async (req, res) => {
     }
 
     const order = result.recordset[0];
+    if (!isAdmin && Number(order.id_nguoi_dung) !== Number(req.user.id)) {
+      return res.status(403).json({ message: "Bạn không có quyền thao tác đơn hàng này!" });
+    }
     const totalAmount = order.tong_tien_hang || order.tong_tien;
 
     // NẾU ĐÃ CÓ LINK TRONG DB THÌ LẤY LẠI TỪ PAYOS
@@ -532,8 +541,8 @@ router.post('/create-payment-link', async (req, res) => {
       amount: Math.round(totalAmount),
       description: `Thanh toan don hang #${orderId}`,
       items: [], 
-      returnUrl: `http://localhost:5173/my-orders`,
-      cancelUrl: `http://localhost:5173/checkout`,
+      returnUrl: `${FRONTEND_URL}/my-orders`,
+      cancelUrl: `${FRONTEND_URL}/checkout`,
       expiredAt: Math.floor(Date.now() / 1000) + 600
     };
 
@@ -600,10 +609,21 @@ router.post('/payment-webhook', async (req, res) => {
   }
 });
 
-router.post('/payment-failed/:id', async (req, res) => {
+router.post('/payment-failed/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
+  const isAdmin = ['Admin', 'Admin Tổng'].includes(req.user.vai_tro);
   try {
-    await query("UPDATE DonHang SET trang_thai_don_hang = 'Thanh toán thất bại', PaymentStatus = 'Failed' WHERE id = @id", { id });
+    if (isAdmin) {
+      await query("UPDATE DonHang SET trang_thai_don_hang = 'Thanh toán thất bại', PaymentStatus = 'Failed' WHERE id = @id", { id });
+    } else {
+      const r = await query(
+        "UPDATE DonHang SET trang_thai_don_hang = 'Thanh toán thất bại', PaymentStatus = 'Failed' WHERE id = @id AND id_nguoi_dung = @userId",
+        { id, userId: req.user.id }
+      );
+      if (r.rowsAffected[0] === 0) {
+        return res.status(403).json({ error: 'Không có quyền cập nhật đơn hàng này' });
+      }
+    }
     res.json({ message: 'Đã cập nhật trạng thái thanh toán thất bại' });
   } catch (err) {
     res.status(500).json({ error: 'Lỗi cập nhật trạng thái thất bại' });

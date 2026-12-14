@@ -1,7 +1,7 @@
 import { API_ORIGIN } from '../../config'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
-import { FiEye, FiEyeOff, FiMail, FiLock, FiUser } from 'react-icons/fi'
+import { FiEye, FiEyeOff, FiMail, FiLock, FiUser, FiShield } from 'react-icons/fi'
 import { validateStrongPassword } from '../../utils/passwordPolicy'
 import { showToast } from '../../components/Toast/Toast'
 import '../Login/Auth.css'
@@ -14,13 +14,60 @@ function Register() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [otp, setOtp] = useState('')
+  const [otpSending, setOtpSending] = useState(false)
+  const [otpCountdown, setOtpCountdown] = useState(0)
+  const [otpInfo, setOtpInfo] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
 
+  useEffect(() => {
+    if (otpCountdown <= 0) return
+    const timer = setTimeout(() => setOtpCountdown((c) => c - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [otpCountdown])
+
+  const handleSendOtp = async () => {
+    const cleanEmail = email.trim()
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Vui lòng nhập địa chỉ Gmail hợp lệ trước khi gửi mã OTP!')
+      return
+    }
+    setError(null)
+    setOtpInfo('')
+    setOtpSending(true)
+    try {
+      const response = await fetch(`${API_ORIGIN}/api/auth/send-register-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, ho_ten: name.trim() }),
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || 'Không thể gửi mã OTP!')
+      }
+      setOtpInfo(data.message)
+      setOtpCountdown(60)
+      showToast({
+        type: 'success',
+        title: 'Đã gửi mã OTP',
+        message: data.message,
+      })
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setOtpSending(false)
+    }
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (!/^\d{6}$/.test(otp.trim())) {
+      setError('Vui lòng nhập đúng mã OTP 6 số đã gửi về Gmail của bạn!')
+      return
+    }
     const pwError = validateStrongPassword(password)
     if (pwError) {
       setError(pwError)
@@ -40,9 +87,10 @@ function Register() {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          email,
+          email: email.trim(),
           mat_khau: password,
-          ho_ten: name
+          ho_ten: name.trim(),
+          otp: otp.trim(),
         })
       })
       
@@ -113,13 +161,61 @@ function Register() {
                   type="email"
                   id="register-email"
                   className="auth-form__input"
-                  placeholder="Email"
+                  placeholder="Email (Gmail nhận mã xác thực OTP)"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
                   autoComplete="email"
                 />
               </div>
+            </div>
+
+            {/* Gmail OTP Verification */}
+            <div className="auth-form__group">
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>
+                <div className="auth-form__input-wrapper" style={{ flex: 1 }}>
+                  <FiShield className="auth-form__input-icon" size={18} />
+                  <input
+                    type="text"
+                    id="register-otp"
+                    className="auth-form__input"
+                    placeholder="Mã OTP 6 số từ Gmail"
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    maxLength={6}
+                    inputMode="numeric"
+                    required
+                    style={{ letterSpacing: otp ? '3px' : 'normal' }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  id="register-send-otp-btn"
+                  onClick={handleSendOtp}
+                  disabled={otpSending || otpCountdown > 0 || !email.trim()}
+                  style={{
+                    padding: '0 14px',
+                    borderRadius: '10px',
+                    border: '1px solid #1b4332',
+                    background: otpCountdown > 0 ? '#e5e7eb' : '#1b4332',
+                    color: otpCountdown > 0 ? '#4b5563' : '#fff',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    cursor: otpSending || otpCountdown > 0 || !email.trim() ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap',
+                    opacity: otpSending || !email.trim() ? 0.65 : 1,
+                  }}
+                >
+                  {otpSending
+                    ? 'Đang gửi...'
+                    : otpCountdown > 0
+                      ? `Gửi lại (${otpCountdown}s)`
+                      : 'Gửi mã OTP'}
+                </button>
+              </div>
+              {otpInfo && (
+                <p style={{ marginTop: '6px', fontSize: '12.5px', color: '#1b4332' }}>{otpInfo}</p>
+              )}
             </div>
 
             {/* Password */}

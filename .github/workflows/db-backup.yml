@@ -9,16 +9,11 @@ on:
 jobs:
   backup-mysql:
     runs-on: ubuntu-latest
-    # Chỉ chạy khi đã cấu hình GitHub Secrets cho DB production
-    if: ${{ secrets.DB_HOST != '' && secrets.DB_USER != '' && secrets.DB_NAME != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install MySQL client
-        run: sudo apt-get update && sudo apt-get install -y mysql-client
-
-      - name: Run MySQL backup
+      - name: Run MySQL backup (if secrets configured)
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
           DB_PORT: ${{ secrets.DB_PORT || '3306' }}
@@ -26,10 +21,16 @@ jobs:
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
+          if [ -z "$DB_HOST" ] || [ -z "$DB_USER" ] || [ -z "$DB_NAME" ]; then
+            echo "Skipping DB backup: DB_HOST, DB_USER, or DB_NAME secret is not configured."
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y mysql-client
           chmod +x tools/backup-db.sh
           ./tools/backup-db.sh
 
       - name: Upload encrypted/compressed backup artifact
+        if: ${{ hashFiles('backups/db/*.sql.gz') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: mysql-backup-${{ github.run_number }}

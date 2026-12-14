@@ -1,8 +1,9 @@
 import { API_ORIGIN } from '../../config'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
-import { FiEye, FiEyeOff, FiMail, FiLock } from 'react-icons/fi'
+import { FiEye, FiEyeOff, FiMail, FiLock, FiShield } from 'react-icons/fi'
 import { useAuth } from '../../context/AuthContext'
+import { validateStrongPassword } from '../../utils/passwordPolicy'
 import { showToast } from '../../components/Toast/Toast'
 import './Auth.css'
 
@@ -277,6 +278,96 @@ function Login() {
     }
   }
 
+  // ── Quên mật khẩu qua OTP Gmail ──
+  const [forgotMode, setForgotMode] = useState(false)
+  const [forgotOtpSent, setForgotOtpSent] = useState(false)
+  const [forgotEmail, setForgotEmail] = useState('')
+  const [forgotOtp, setForgotOtp] = useState('')
+  const [forgotNewPw, setForgotNewPw] = useState('')
+  const [forgotConfirmPw, setForgotConfirmPw] = useState('')
+  const [forgotCountdown, setForgotCountdown] = useState(0)
+  const [forgotInfo, setForgotInfo] = useState('')
+
+  useEffect(() => {
+    if (forgotCountdown <= 0) return
+    const t = setTimeout(() => setForgotCountdown((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [forgotCountdown])
+
+  const handleSendForgotOtp = async (e) => {
+    if (e) e.preventDefault()
+    const cleanEmail = forgotEmail.trim()
+    if (!cleanEmail) {
+      setError('Vui lòng nhập email tài khoản của bạn!')
+      return
+    }
+    setError(null)
+    setForgotInfo('')
+    setLoading(true)
+    try {
+      const response = await fetch(`${API_ORIGIN}/api/auth/forgot-password/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Không thể gửi mã OTP!')
+      setForgotOtpSent(true)
+      setForgotCountdown(60)
+      setForgotInfo(data.message)
+      showToast({ type: 'success', title: 'Đã gửi mã OTP', message: data.message })
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleResetForgotPassword = async (e) => {
+    e.preventDefault()
+    const pwErr = validateStrongPassword(forgotNewPw)
+    if (pwErr) {
+      setError(pwErr)
+      return
+    }
+    if (forgotNewPw !== forgotConfirmPw) {
+      setError('Mật khẩu xác nhận không khớp!')
+      return
+    }
+    setError(null)
+    setLoading(true)
+    try {
+      const response = await fetch(`${API_ORIGIN}/api/auth/forgot-password/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: forgotEmail.trim(),
+          otp: forgotOtp.trim(),
+          mat_khau_moi: forgotNewPw,
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Đặt lại mật khẩu thất bại!')
+      showToast({
+        type: 'success',
+        title: 'Thành công',
+        message: 'Mật khẩu đã được đặt lại. Vui lòng đăng nhập!',
+      })
+      setEmail(forgotEmail.trim())
+      setPassword('')
+      setForgotMode(false)
+      setForgotOtpSent(false)
+      setForgotOtp('')
+      setForgotNewPw('')
+      setForgotConfirmPw('')
+      setForgotInfo('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleVerify2FA = async (e) => {
     e.preventDefault()
     setError(null)
@@ -397,7 +488,125 @@ function Login() {
             {error && <div style={{ color: '#d32f2f', background: '#ffebee', padding: '10px', borderRadius: '8px', marginTop: '15px', fontSize: '14px', border: '1px solid #ffcdd2' }}>{error}</div>}
           </div>
 
-          {twoFactorStep ? (
+          {forgotMode ? (
+            <form
+              className="auth-form"
+              onSubmit={forgotOtpSent ? handleResetForgotPassword : handleSendForgotOtp}
+              id="forgot-password-form"
+            >
+              <p style={{ fontSize: '14px', color: '#374151', marginBottom: '12px' }}>
+                {forgotOtpSent
+                  ? 'Nhập mã OTP 6 số đã gửi về Gmail và đặt mật khẩu mới:'
+                  : 'Nhập Gmail đã đăng ký để nhận mã OTP đặt lại mật khẩu:'}
+              </p>
+
+              <div className="auth-form__group">
+                <div className="auth-form__input-wrapper">
+                  <FiMail className="auth-form__input-icon" size={18} />
+                  <input
+                    type="email"
+                    className="auth-form__input"
+                    placeholder="Gmail tài khoản của bạn"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    required
+                    disabled={forgotOtpSent}
+                  />
+                </div>
+              </div>
+
+              {forgotInfo && (
+                <p style={{ fontSize: '12.5px', color: '#1b4332', marginBottom: '10px' }}>{forgotInfo}</p>
+              )}
+
+              {forgotOtpSent && (
+                <>
+                  <div className="auth-form__group">
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <div className="auth-form__input-wrapper" style={{ flex: 1 }}>
+                        <FiShield className="auth-form__input-icon" size={18} />
+                        <input
+                          type="text"
+                          className="auth-form__input"
+                          placeholder="Mã OTP 6 số"
+                          value={forgotOtp}
+                          onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          maxLength={6}
+                          required
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSendForgotOtp}
+                        disabled={loading || forgotCountdown > 0}
+                        style={{
+                          padding: '0 12px',
+                          borderRadius: '10px',
+                          border: '1px solid #1b4332',
+                          background: forgotCountdown > 0 ? '#e5e7eb' : '#1b4332',
+                          color: forgotCountdown > 0 ? '#4b5563' : '#fff',
+                          fontSize: '13px',
+                          fontWeight: 600,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {forgotCountdown > 0 ? `Gửi lại (${forgotCountdown}s)` : 'Gửi lại'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="auth-form__group">
+                    <div className="auth-form__input-wrapper">
+                      <FiLock className="auth-form__input-icon" size={18} />
+                      <input
+                        type="password"
+                        className="auth-form__input"
+                        placeholder="Mật khẩu mới (> 12 ký tự, hoa, thường, số, đặc biệt)"
+                        value={forgotNewPw}
+                        onChange={(e) => setForgotNewPw(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="auth-form__group">
+                    <div className="auth-form__input-wrapper">
+                      <FiLock className="auth-form__input-icon" size={18} />
+                      <input
+                        type="password"
+                        className="auth-form__input"
+                        placeholder="Xác nhận mật khẩu mới"
+                        value={forgotConfirmPw}
+                        onChange={(e) => setForgotConfirmPw(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <button type="submit" className="auth-form__submit" disabled={loading}>
+                {loading
+                  ? 'Đang xử lý...'
+                  : forgotOtpSent
+                    ? 'Đặt lại mật khẩu'
+                    : 'Gửi mã OTP về Gmail'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotMode(false)
+                  setForgotOtpSent(false)
+                  setError(null)
+                  setForgotInfo('')
+                }}
+                style={{ marginTop: '10px', background: 'none', border: 'none', color: '#2d6a4f', cursor: 'pointer', fontSize: '14px' }}
+              >
+                ← Quay lại đăng nhập
+              </button>
+            </form>
+          ) : twoFactorStep ? (
             <form className="auth-form" onSubmit={handleVerify2FA} id="login-2fa-form">
               <p style={{ fontSize: '14px', color: '#374151', marginBottom: '12px' }}>
                 {twoFactorMethod === 'email'
@@ -476,7 +685,20 @@ function Login() {
 
               {/* Forgot password */}
               <div className="auth-form__options">
-                <Link to="/ho-tro" className="auth-form__forgot">Quên mật khẩu?</Link>
+                <button
+                  type="button"
+                  className="auth-form__forgot"
+                  style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+                  onClick={() => {
+                    setForgotMode(true)
+                    setForgotEmail(email)
+                    setForgotOtpSent(false)
+                    setError(null)
+                    setForgotInfo('')
+                  }}
+                >
+                  Quên mật khẩu?
+                </button>
               </div>
 
               {/* Google reCAPTCHA v2 (hiển thị sau 5 lần đăng nhập sai) */}

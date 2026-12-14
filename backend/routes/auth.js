@@ -149,15 +149,101 @@ function buildAuthPayload(user, extra = {}) {
 }
 
 // ─────────────────────────────────────────────────
-// POST /api/auth/register  – Đăng ký tài khoản mới
+// POST /api/auth/send-register-otp  – Gửi mã OTP xác thực Gmail khi đăng ký
+// ─────────────────────────────────────────────────
+router.post('/send-register-otp', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase()
+  const ho_ten = String(req.body?.ho_ten || '').trim()
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Vui lòng nhập địa chỉ email hợp lệ!',
+    })
+  }
+
+  try {
+    const existCheck = await query(
+      `SELECT id FROM NguoiDung WHERE email = @email`,
+      { email }
+    )
+    if (existCheck.recordset.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email này đã được đăng ký. Vui lòng dùng email khác hoặc đăng nhập!',
+      })
+    }
+
+    // Chống spam gửi lại OTP liên tục trong 60 giây
+    const recentRes = await query(
+      `SELECT id FROM EmailOtpCodes
+       WHERE email = @email AND purpose = 'register'
+         AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
+       LIMIT 1`,
+      { email }
+    )
+    if (recentRes.recordset.length > 0) {
+      return res.status(429).json({
+        success: false,
+        message: 'Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã OTP!',
+      })
+    }
+
+    const otp = generateEmailOtp()
+    const otpHash = hashOtp(otp)
+
+    await query(
+      `UPDATE EmailOtpCodes SET used = 1 WHERE email = @email AND purpose = 'register' AND used = 0`,
+      { email }
+    )
+    await query(
+      `INSERT INTO EmailOtpCodes (email, purpose, otp_hash, expires_at)
+       VALUES (@email, 'register', @otpHash, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+      { email, otpHash }
+    )
+
+    const mailRes = await sendSecurityOtpEmail(email, otp, ho_ten || 'bạn', 'register')
+    if (!mailRes.sent) {
+      return res.status(500).json({
+        success: false,
+        message: 'Không thể gửi email OTP lúc này. Vui lòng kiểm tra cấu hình Gmail trên máy chủ!',
+      })
+    }
+
+    return res.json({
+      success: true,
+      simulated: Boolean(mailRes.simulated),
+      message: mailRes.simulated
+        ? 'Chế độ dev: Đã tạo mã OTP (xem trong console/logs của backend vì chưa cấu hình GMAIL_USER/GMAIL_APP_PASSWORD).'
+        : `Đã gửi mã OTP 6 số tới Gmail ${email}. Mã có hiệu lực trong 5 phút!`,
+    })
+  } catch (err) {
+    console.error('[Auth/SendRegisterOtp] Error:', err.message)
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi máy chủ khi gửi mã OTP!',
+    })
+  }
+})
+
+// ─────────────────────────────────────────────────
+// POST /api/auth/register  – Đăng ký tài khoản mới (bắt buộc xác thực OTP Gmail)
 // ─────────────────────────────────────────────────
 router.post('/register', async (req, res) => {
-  const { email, mat_khau, ho_ten, so_dien_thoai } = req.body
+  const email = String(req.body?.email || '').trim().toLowerCase()
+  const { mat_khau, ho_ten, so_dien_thoai, otp } = req.body
 
   if (!email || !mat_khau || !ho_ten) {
     return res.status(400).json({
       success: false,
       message: 'Email, mật khẩu và họ tên là bắt buộc!',
+    })
+  }
+
+  if (!otp || !/^\d{6}$/.test(String(otp).trim())) {
+    return res.status(400).json({
+      success: false,
+      message: 'Vui lòng nhập mã xác thực OTP 6 số đã gửi về Gmail của bạn!',
     })
   }
 
@@ -181,6 +267,31 @@ router.post('/register', async (req, res) => {
         message: 'Email này đã được đăng ký. Vui lòng dùng email khác!',
       })
     }
+
+    // Xác thực OTP Gmail
+    const otpRes = await query(
+      `SELECT id, otp_hash
+       FROM EmailOtpCodes
+       WHERE email = @email AND purpose = 'register' AND used = 0 AND expires_at > NOW()
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      { email }
+    )
+
+    if (
+      otpRes.recordset.length === 0 ||
+      otpRes.recordset[0].otp_hash !== hashOtp(otp)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mã OTP không đúng hoặc đã hết hạn. Vui lòng kiểm tra lại hoặc gửi mã mới!',
+      })
+    }
+
+    await query(
+      `UPDATE EmailOtpCodes SET used = 1 WHERE id = @otpId`,
+      { otpId: otpRes.recordset[0].id }
+    )
 
     const mat_khau_hash = await bcrypt.hash(mat_khau, SALT_ROUNDS)
 
@@ -214,6 +325,197 @@ router.post('/register', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Lỗi máy chủ khi đăng ký!',
+    })
+  }
+})
+
+// ─────────────────────────────────────────────────
+// POST /api/auth/forgot-password/send-otp  – Gửi OTP đặt lại mật khẩu về Gmail
+// ─────────────────────────────────────────────────
+router.post('/forgot-password/send-otp', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase()
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Vui lòng nhập địa chỉ email hợp lệ!',
+    })
+  }
+
+  try {
+    const userRes = await query(
+      `SELECT id, email, ho_ten, dang_hoat_dong FROM NguoiDung WHERE email = @email LIMIT 1`,
+      { email }
+    )
+
+    if (!userRes.recordset.length) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy tài khoản với email này!',
+      })
+    }
+
+    const user = userRes.recordset[0]
+    if (!user.dang_hoat_dong) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản này đang bị khóa. Vui lòng liên hệ quản trị viên!',
+      })
+    }
+
+    const recentRes = await query(
+      `SELECT id FROM EmailOtpCodes
+       WHERE email = @email AND purpose = 'forgot_password'
+         AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
+       LIMIT 1`,
+      { email }
+    )
+    if (recentRes.recordset.length > 0) {
+      return res.status(429).json({
+        success: false,
+        message: 'Vui lòng đợi 60 giây trước khi gửi lại mã OTP!',
+      })
+    }
+
+    const otp = generateEmailOtp()
+    const otpHash = hashOtp(otp)
+
+    await query(
+      `UPDATE EmailOtpCodes SET used = 1 WHERE email = @email AND purpose = 'forgot_password' AND used = 0`,
+      { email }
+    )
+    await query(
+      `INSERT INTO EmailOtpCodes (email, purpose, otp_hash, expires_at)
+       VALUES (@email, 'forgot_password', @otpHash, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+      { email, otpHash }
+    )
+
+    const mailRes = await sendSecurityOtpEmail(user.email, otp, user.ho_ten, 'forgot_password')
+    if (!mailRes.sent) {
+      return res.status(500).json({
+        success: false,
+        message: 'Không thể gửi email OTP lúc này. Vui lòng kiểm tra cấu hình Gmail trên máy chủ!',
+      })
+    }
+
+    return res.json({
+      success: true,
+      simulated: Boolean(mailRes.simulated),
+      message: mailRes.simulated
+        ? 'Chế độ dev: Đã tạo mã OTP đặt lại mật khẩu (xem trong console/logs của backend).'
+        : `Đã gửi mã OTP 6 số tới Gmail ${user.email}. Mã có hiệu lực trong 5 phút!`,
+    })
+  } catch (err) {
+    console.error('[Auth/ForgotPasswordSendOtp] Error:', err.message)
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi máy chủ khi gửi OTP đặt lại mật khẩu!',
+    })
+  }
+})
+
+// ─────────────────────────────────────────────────
+// POST /api/auth/forgot-password/reset  – Xác thực OTP và đặt lại mật khẩu mới
+// ─────────────────────────────────────────────────
+router.post('/forgot-password/reset', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase()
+  const { otp, mat_khau_moi } = req.body
+
+  if (!email || !otp || !mat_khau_moi) {
+    return res.status(400).json({
+      success: false,
+      message: 'Vui lòng nhập đầy đủ email, mã OTP và mật khẩu mới!',
+    })
+  }
+
+  const pwCheck = validateStrongPassword(mat_khau_moi)
+  if (!pwCheck.valid) {
+    return res.status(400).json({
+      success: false,
+      message: pwCheck.message,
+    })
+  }
+
+  try {
+    const userRes = await query(
+      `SELECT id, email, vai_tro, mat_khau_hash, dang_hoat_dong FROM NguoiDung WHERE email = @email LIMIT 1`,
+      { email }
+    )
+    if (!userRes.recordset.length || !userRes.recordset[0].dang_hoat_dong) {
+      return res.status(404).json({
+        success: false,
+        message: 'Tài khoản không tồn tại hoặc đã bị khóa!',
+      })
+    }
+
+    const user = userRes.recordset[0]
+    const otpRes = await query(
+      `SELECT id, otp_hash
+       FROM EmailOtpCodes
+       WHERE email = @email AND purpose = 'forgot_password' AND used = 0 AND expires_at > NOW()
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      { email }
+    )
+
+    if (
+      otpRes.recordset.length === 0 ||
+      otpRes.recordset[0].otp_hash !== hashOtp(otp)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mã OTP không đúng hoặc đã hết hạn!',
+      })
+    }
+
+    // Chống tái sử dụng mật khẩu hiện tại & 5 mật khẩu gần nhất
+    if (await bcrypt.compare(mat_khau_moi, user.mat_khau_hash)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mật khẩu mới không được trùng với mật khẩu hiện tại!',
+      })
+    }
+
+    const historyRes = await query(
+      `SELECT mat_khau_hash FROM LichSuMatKhau
+       WHERE id_nguoi_dung = @id
+       ORDER BY ngay_tao DESC
+       LIMIT ${PASSWORD_HISTORY_LIMIT}`,
+      { id: user.id }
+    )
+
+    for (const row of historyRes.recordset) {
+      if (await bcrypt.compare(mat_khau_moi, row.mat_khau_hash)) {
+        return res.status(400).json({
+          success: false,
+          message: `Không được tái sử dụng ${PASSWORD_HISTORY_LIMIT} mật khẩu đã dùng gần đây!`,
+        })
+      }
+    }
+
+    await query(`UPDATE EmailOtpCodes SET used = 1 WHERE id = @otpId`, {
+      otpId: otpRes.recordset[0].id,
+    })
+
+    const newHash = await bcrypt.hash(mat_khau_moi, SALT_ROUNDS)
+    await query(
+      `UPDATE NguoiDung SET mat_khau_hash = @newHash, ngay_doi_mat_khau = NOW() WHERE id = @id`,
+      { newHash, id: user.id }
+    )
+    await query(
+      `INSERT INTO LichSuMatKhau (id_nguoi_dung, mat_khau_hash) VALUES (@id, @hash)`,
+      { id: user.id, hash: newHash }
+    )
+
+    logAudit(req, 'DAT_LAI_MAT_KHAU_OTP', `NguoiDung#${user.id}`, { email }, user)
+    return res.json({
+      success: true,
+      message: 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập ngay bây giờ.',
+    })
+  } catch (err) {
+    console.error('[Auth/ForgotPasswordReset] Error:', err.message)
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi máy chủ khi đặt lại mật khẩu!',
     })
   }
 })

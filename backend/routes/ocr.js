@@ -4,8 +4,16 @@ const multer = require('multer')
 const fs = require('fs')
 const path = require('path')
 const { GoogleGenerativeAI } = require("@google/generative-ai")
+const { verifyToken } = require('../middleware/authMiddleware')
 
-const upload = multer({ dest: 'uploads/' })
+const upload = multer({
+  dest: 'uploads/',
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (/^image\/(jpeg|png|webp)$/.test(file.mimetype)) cb(null, true)
+    else cb(new Error('Chỉ chấp nhận ảnh JPG, PNG hoặc WebP!'))
+  },
+})
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
 
 function fileToGenerativePart(filePath, mimeType) {
@@ -18,7 +26,7 @@ function fileToGenerativePart(filePath, mimeType) {
 }
 
 // POST /api/ocr/cccd - Advanced AI Extraction
-router.post('/cccd', upload.single('image'), async (req, res) => {
+router.post('/cccd', verifyToken, upload.single('image'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, message: 'No file uploaded' })
 

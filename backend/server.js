@@ -2,6 +2,7 @@ const express = require('express')
 const cors = require('cors')
 const helmet = require('helmet')
 const rateLimit = require('express-rate-limit')
+const { ipKeyGenerator } = require('express-rate-limit')
 const { securityLogger } = require('./middleware/securityLogger')
 require('dotenv').config()
 const { ensureSecuritySchema } = require('./utils/securityMigration')
@@ -51,12 +52,15 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }))
 app.use(wafMiddleware)
 
 // ─── Chống DDoS / Spam bằng Rate Limiting đa tầng ───
-const createLimiter = (windowMs, max, message, skip) => rateLimit({
+const getIpKey = (req) => ipKeyGenerator(req.ip || req.socket?.remoteAddress || '127.0.0.1')
+
+const createLimiter = (windowMs, max, message, { skip, keyGenerator } = {}) => rateLimit({
   windowMs,
   max,
   standardHeaders: true,
   legacyHeaders: false,
   skip,
+  keyGenerator: keyGenerator || getIpKey,
   handler: (req, res) => {
     res.status(429).json({
       success: false,
@@ -66,39 +70,71 @@ const createLimiter = (windowMs, max, message, skip) => rateLimit({
   },
 })
 
-// 1. Giới hạn chung toàn bộ API: 120 request / phút / IP (bỏ qua webhook thanh toán PayOS)
+// 1. Giới hạn chung toàn bộ API:
+//    - Nếu đã đăng nhập (có Bearer token): 300 req/phút theo từng user (30 máy chung Wi-Fi không đụng nhau)
+//    - Nếu chưa đăng nhập: 600 req/phút theo IP (đủ cho phòng máy/lớp học dùng chung 1 IP NAT)
 const globalLimiter = createLimiter(
   60 * 1000,
-  120,
+  (req) => (req.headers.authorization ? 300 : 600),
   'Bạn gửi quá nhiều yêu cầu. Vui lòng thử lại sau 1 phút!',
-  (req) => req.path === '/don-hang/payment-webhook'
+  {
+    skip: (req) => req.path === '/don-hang/payment-webhook',
+    keyGenerator: (req) => {
+      const auth = req.headers.authorization
+      if (auth && auth.startsWith('Bearer ')) {
+        return `tok:${auth.slice(-24)}`
+      }
+      return `ip:${getIpKey(req)}`
+    },
+  }
 )
 
-// 2. Giới hạn đăng nhập / đăng ký: 20 lần / 15 phút / IP (kết hợp reCAPTCHA sau 5 lần sai)
+// 2. Giới hạn đăng nhập / đăng ký: 10 lần / 15 phút theo cặp (IP + Email)
+//    -> 30 máy chung 1 IP dùng 30 email khác nhau không bị khóa chéo của nhau
 const authLimiter = createLimiter(
   15 * 60 * 1000,
-  20,
-  'Quá nhiều lần đăng nhập/đăng ký. Vui lòng thử lại sau 15 phút!'
+  10,
+  'Quá nhiều lần đăng nhập/đăng ký. Vui lòng thử lại sau 15 phút!',
+  {
+    keyGenerator: (req) => {
+      const email = String(req.body?.email || '').trim().toLowerCase()
+      return email ? `${getIpKey(req)}:${email}` : getIpKey(req)
+    },
+  }
 )
 
-// 3. Giới hạn AI (Chatbot & OCR): 15 request / phút / IP (bảo vệ quota Gemini API)
+// 3. Giới hạn AI (Chatbot & OCR): 15 request / phút (theo từng user nếu đã login, hoặc IP)
 const aiLimiter = createLimiter(
   60 * 1000,
   15,
-  'Bạn đang hỏi AI quá nhanh. Vui lòng đợi 1 phút rồi thử lại!'
+  'Bạn đang hỏi AI quá nhanh. Vui lòng đợi 1 phút rồi thử lại!',
+  {
+    keyGenerator: (req) => {
+      const auth = req.headers.authorization
+      return auth && auth.startsWith('Bearer ') ? `ai:${auth.slice(-24)}` : `ai:${getIpKey(req)}`
+    },
+  }
 )
 
-// 4. Giới hạn đặt hàng & liên hệ: 10 lần / 5 phút / IP (chống spam đơn ảo / feedback)
+// 4. Giới hạn đặt hàng & liên hệ: 10 lần / 5 phút (theo user hoặc IP)
 const actionLimiter = createLimiter(
   5 * 60 * 1000,
   10,
-  'Thao tác quá nhanh. Vui lòng thử lại sau ít phút!'
+  'Thao tác quá nhanh. Vui lòng thử lại sau ít phút!',
+  {
+    keyGenerator: (req) => {
+      const auth = req.headers.authorization
+      return auth && auth.startsWith('Bearer ') ? `act:${auth.slice(-24)}` : `act:${getIpKey(req)}`
+    },
+  }
 )
 
 app.use('/api', globalLimiter)
 app.use('/api/auth/login', authLimiter)
 app.use('/api/auth/google', authLimiter)
 app.use('/api/auth/register', authLimiter)
+app.use('/api/auth/send-register-otp', authLimiter)
+app.use('/api/auth/forgot-password', authLimiter)
 app.use('/api/auth/verify-2fa', authLimiter)
 app.use('/api/auth/change-password', authLimiter)
 app.use('/api/chatbot', aiLimiter)
@@ -130,8 +166,11 @@ app.get('/', (req, res) => {
 
 // ─── Xử lý lỗi chung (không lộ stack trace ra ngoài) ───
 app.use((err, req, res, next) => {
-  if (err.type === 'entity.too.large') {
-    return res.status(413).json({ success: false, message: 'Dữ liệu gửi lên quá lớn (tối đa 1MB)!' })
+  if (err.type === 'entity.too.large' || err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ success: false, message: 'Dữ liệu/tệp gửi lên vượt quá giới hạn cho phép!' })
+  }
+  if (err.message && err.message.includes('Chỉ chấp nhận ảnh')) {
+    return res.status(400).json({ success: false, message: err.message })
   }
   if (err.message === 'Not allowed by CORS') {
     return res.status(403).json({ success: false, message: 'Origin không được phép truy cập!' })

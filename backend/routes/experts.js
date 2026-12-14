@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { query } = require('../db');
+const { verifyToken, requireAdmin } = require('../middleware/authMiddleware');
 
 /**
  * @route   GET /api/experts
@@ -27,7 +28,7 @@ router.get('/', async (req, res) => {
  * @route   POST /api/experts
  * @desc    Thêm chuyên gia mới
  */
-router.post('/', async (req, res) => {
+router.post('/', verifyToken, requireAdmin, async (req, res) => {
     const { ho_ten, vai_tro, hinh_anh, mo_ta, kinh_nghiem, chuyen_mon, email, social_fb, social_ig } = req.body;
     try {
         const sql = `
@@ -45,7 +46,7 @@ router.post('/', async (req, res) => {
  * @route   PUT /api/experts/:id
  * @desc    Cập nhật thông tin chuyên gia
  */
-router.put('/:id', async (req, res) => {
+router.put('/:id', verifyToken, requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { ho_ten, vai_tro, hinh_anh, mo_ta, kinh_nghiem, chuyen_mon, email, social_fb, social_ig } = req.body;
     try {
@@ -67,7 +68,7 @@ router.put('/:id', async (req, res) => {
  * @route   DELETE /api/experts/:id
  * @desc    Xóa chuyên gia
  */
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', verifyToken, requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
         const sql = 'DELETE FROM ChuyenGia WHERE id = @id';

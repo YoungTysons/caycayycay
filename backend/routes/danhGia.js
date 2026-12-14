@@ -1,6 +1,7 @@
 const express = require('express')
 const router = express.Router()
 const { query } = require('../db')
+const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
 
 // GET /api/danh-gia - Lấy tất cả đánh giá (Admin)
 router.get('/', async (req, res) => {
@@ -21,7 +22,7 @@ router.get('/', async (req, res) => {
 })
 
 // DELETE /api/danh-gia/:id - Xóa đánh giá (Admin)
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', verifyToken, requireAdmin, async (req, res) => {
   try {
     await query(`DELETE FROM DanhGia WHERE id = @id`, { id: req.params.id })
     res.json({ message: 'Đã xóa đánh giá!' })
@@ -46,9 +47,10 @@ router.get('/:id_san_pham', async (req, res) => {
   }
 })
 
-// POST /api/danh-gia - Gửi đánh giá
-router.post('/', async (req, res) => {
-  const { id_san_pham, id_nguoi_dung, so_sao, noi_dung } = req.body
+// POST /api/danh-gia - Gửi đánh giá (bắt buộc đăng nhập, lấy user từ token)
+router.post('/', verifyToken, async (req, res) => {
+  const { id_san_pham, so_sao, noi_dung } = req.body
+  const id_nguoi_dung = req.user.id
   try {
     await query(`
       INSERT INTO DanhGia (id_san_pham, id_nguoi_dung, so_sao, noi_dung)
