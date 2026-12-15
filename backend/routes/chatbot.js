@@ -1,9 +1,8 @@
 const express = require('express')
 const router = express.Router()
-const jwt = require('jsonwebtoken')
 const { GoogleGenerativeAI, SchemaType } = require('@google/generative-ai')
-const { prisma, query } = require('../db')
-const { getJwtSecret } = require('../utils/security')
+const { prisma } = require('../db')
+const { verifyToken } = require('../middleware/authMiddleware')
 const {
   DEFAULT_SHIPPING_FEE,
   getCustomerOrderProfile,
@@ -113,42 +112,6 @@ const CHATBOT_TOOLS = [
   },
 ]
 
-/**
- * Xác thực JWT tùy chọn: khách chưa đăng nhập vẫn chat hỏi cây được,
- * còn khách đã đăng nhập sẽ được gắn req.user để xem thông tin / lên đơn.
- */
-async function resolveOptionalAuthUser(req) {
-  const authHeader = req.headers['authorization']
-  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null
-
-  if (!token) {
-    return { user: null, tokenExpired: false }
-  }
-
-  try {
-    const decoded = jwt.verify(token, getJwtSecret())
-    const userRes = await query(
-      `SELECT id, email, ho_ten, vai_tro, dang_hoat_dong
-       FROM NguoiDung
-       WHERE id = @id`,
-      { id: decoded.id }
-    )
-    const user = userRes.recordset[0]
-    if (!user || !user.dang_hoat_dong) {
-      return { user: null, tokenExpired: true }
-    }
-    req.user = {
-      id: user.id,
-      email: user.email,
-      ho_ten: user.ho_ten,
-      vai_tro: user.vai_tro,
-    }
-    return { user: req.user, tokenExpired: false }
-  } catch {
-    return { user: null, tokenExpired: true }
-  }
-}
-
 function sanitizeHistory(rawHistory) {
   if (!Array.isArray(rawHistory)) return []
   const recent = rawHistory.slice(-MAX_HISTORY_ITEMS)
@@ -194,7 +157,7 @@ function buildCartContext(rawCartItems, allProducts) {
   return lines.length ? `Giỏ hàng hiện tại của khách:\n${lines.join('\n')}` : 'Giỏ hàng hiện tại: (trống)'
 }
 
-router.post('/chat', async (req, res) => {
+router.post('/chat', verifyToken, async (req, res) => {
   const rawMessage = req.body?.message
   const rawHistory = req.body?.history
   const rawCartItems = req.body?.cartItems
@@ -211,7 +174,8 @@ router.post('/chat', async (req, res) => {
   }
 
   try {
-    const { user: authUser, tokenExpired } = await resolveOptionalAuthUser(req)
+    const authUser = req.user
+    const tokenExpired = false
 
     const rows = await prisma.sanPham.findMany({
       where: { trang_thai: { notIn: ['Ẩn', 'Hết hàng'] } },

@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useNavigate, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion as Motion } from 'framer-motion'
 import { io } from 'socket.io-client'
 import { API_ORIGIN } from '../../config'
 import { useAuth } from '../../context/AuthContext'
+import { compressChatImage } from '../../utils/compressImage'
 import Icon from '../Icon/Icon'
 
-const GUEST_KEY_STORAGE = 'aether_support_guest_key'
 const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024
+const MESSAGES_PAGE_SIZE = 50
 const ALLOWED_CHAT_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -38,20 +40,15 @@ function formatTime(value) {
 }
 
 export default function SupportChatModal() {
+  const navigate = useNavigate()
+  const location = useLocation()
   const { currentUser, token } = useAuth()
   const isAuthenticated = Boolean(currentUser && token)
 
   const [isOpen, setIsOpen] = useState(false)
   const [messages, setMessages] = useState([])
-  const [guestKey, setGuestKey] = useState(() => {
-    try {
-      return localStorage.getItem(GUEST_KEY_STORAGE) || ''
-    } catch {
-      return ''
-    }
-  })
-  const [guestName, setGuestName] = useState('')
-  const [guestEmail, setGuestEmail] = useState('')
+  const [hasMoreMessages, setHasMoreMessages] = useState(false)
+  const [loadingOlderMsgs, setLoadingOlderMsgs] = useState(false)
   const [inputText, setInputText] = useState('')
   const [selectedImage, setSelectedImage] = useState(null)
   const [sending, setSending] = useState(false)
@@ -60,6 +57,7 @@ export default function SupportChatModal() {
 
   const messagesEndRef = useRef(null)
   const prevMsgCountRef = useRef(0)
+  const skipNextAutoScrollRef = useRef(false)
   const socketRef = useRef(null)
   const fileInputRef = useRef(null)
 
@@ -100,26 +98,54 @@ export default function SupportChatModal() {
       const headers = {}
       if (includeJson) headers['Content-Type'] = 'application/json'
       if (token) headers['Authorization'] = `Bearer ${token}`
-      if (guestKey) headers['x-guest-chat-key'] = guestKey
       return headers
     },
-    [token, guestKey]
+    [token]
   )
 
-  const fetchConversation = useCallback(async () => {
-    if (!token && !guestKey) return
-    try {
-      const res = await fetch(`${API_ORIGIN}/api/support-chat/my`, {
-        headers: buildHeaders(false),
-      })
-      const data = await res.json()
-      if (res.ok && data?.success) {
-        setMessages(data.messages || [])
+  const fetchConversation = useCallback(
+    async ({ beforeId = null } = {}) => {
+      if (!isAuthenticated) return
+      if (beforeId) setLoadingOlderMsgs(true)
+      try {
+        const params = new URLSearchParams({ limit: String(MESSAGES_PAGE_SIZE) })
+        if (beforeId) params.set('beforeId', String(beforeId))
+
+        const res = await fetch(`${API_ORIGIN}/api/support-chat/my?${params.toString()}`, {
+          headers: buildHeaders(false),
+        })
+        const data = await res.json()
+        if (res.ok && data?.success) {
+          const incoming = data.messages || []
+          setHasMoreMessages(Boolean(data.hasMore))
+          if (beforeId) {
+            skipNextAutoScrollRef.current = true
+            setMessages((prev) => {
+              const seen = new Set(prev.map((m) => m.id))
+              const older = incoming.filter((m) => !seen.has(m.id))
+              return [...older, ...prev]
+            })
+          } else {
+            setMessages(incoming)
+          }
+        }
+      } catch {
+        // Bỏ qua lỗi mạng tạm thời khi đồng bộ
+      } finally {
+        if (beforeId) setLoadingOlderMsgs(false)
       }
-    } catch {
-      // Bỏ qua lỗi mạng tạm thời khi đồng bộ
+    },
+    [isAuthenticated, buildHeaders]
+  )
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setMessages([])
+      setInputText('')
+      setSocketConnected(false)
+      clearSelectedImage()
     }
-  }, [token, guestKey, buildHeaders])
+  }, [isAuthenticated, clearSelectedImage])
 
   useEffect(() => {
     const handleOpen = () => {
@@ -139,13 +165,13 @@ export default function SupportChatModal() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isOpen])
 
-  // Real-time Socket.IO connection while support modal is open
+  // Real-time Socket.IO connection while support modal is open (authenticated only)
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen || !isAuthenticated) return
     fetchConversation()
 
     const socket = io(API_ORIGIN, {
-      auth: { token: token || undefined, guestKey: guestKey || undefined },
+      auth: { token },
       transports: ['websocket', 'polling'],
     })
     socketRef.current = socket
@@ -178,9 +204,14 @@ export default function SupportChatModal() {
       socket.disconnect()
       socketRef.current = null
     }
-  }, [isOpen, token, guestKey, fetchConversation])
+  }, [isOpen, isAuthenticated, token, fetchConversation])
 
   useEffect(() => {
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false
+      prevMsgCountRef.current = messages.length
+      return
+    }
     if (isOpen && messages.length !== prevMsgCountRef.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
@@ -189,22 +220,36 @@ export default function SupportChatModal() {
 
   const handleSend = async (e) => {
     e?.preventDefault()
+    if (!isAuthenticated) return
     const trimmed = inputText.trim()
-    if ((!trimmed && !selectedImage?.file) || sending) return
+    const fileToSend = selectedImage?.file || null
+    if ((!trimmed && !fileToSend) || sending) return
 
+    const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    const optimisticPreviewUrl = fileToSend ? URL.createObjectURL(fileToSend) : null
+    const optimisticMsg = {
+      id: tempId,
+      nguoi_gui: 'customer',
+      ten_nguoi_gui: currentUser?.ho_ten || 'Bạn',
+      noi_dung: trimmed,
+      hinh_anh: optimisticPreviewUrl,
+      ngay_tao: new Date().toISOString(),
+      _optimistic: true,
+    }
+
+    setMessages((prev) => [...prev, optimisticMsg])
+    setInputText('')
+    clearSelectedImage()
     setSending(true)
     setErrorMsg('')
+
     try {
       let res
-      if (selectedImage?.file) {
+      if (fileToSend) {
+        const compressedFile = await compressChatImage(fileToSend)
         const formData = new FormData()
-        formData.append('image', selectedImage.file)
+        formData.append('image', compressedFile)
         if (trimmed) formData.append('noi_dung', trimmed)
-        if (guestKey) formData.append('guestKey', guestKey)
-        const tenKhach = isAuthenticated ? currentUser?.ho_ten : guestName.trim()
-        const emailKhach = isAuthenticated ? currentUser?.email : guestEmail.trim()
-        if (tenKhach) formData.append('ten_khach', tenKhach)
-        if (emailKhach) formData.append('email_khach', emailKhach)
 
         res = await fetch(`${API_ORIGIN}/api/support-chat/my/send`, {
           method: 'POST',
@@ -217,38 +262,32 @@ export default function SupportChatModal() {
           headers: buildHeaders(true),
           body: JSON.stringify({
             noi_dung: trimmed,
-            guestKey: guestKey || undefined,
-            ten_khach: isAuthenticated ? currentUser?.ho_ten : guestName.trim() || undefined,
-            email_khach: isAuthenticated ? currentUser?.email : guestEmail.trim() || undefined,
           }),
         })
       }
       const data = await res.json()
       if (!res.ok || !data?.success) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempId))
+        if (trimmed) setInputText(trimmed)
         setErrorMsg(data?.message || 'Không thể gửi tin nhắn, vui lòng thử lại.')
         return
       }
 
-      if (data.guestKey && data.guestKey !== guestKey) {
-        setGuestKey(data.guestKey)
-        socketRef.current?.emit('support:auth_guest', { guestKey: data.guestKey })
-        try {
-          localStorage.setItem(GUEST_KEY_STORAGE, data.guestKey)
-        } catch {
-          // Ignore storage quota errors
-        }
-      }
-
-      setInputText('')
-      clearSelectedImage()
       if (data.message) {
-        setMessages((prev) =>
-          prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
-        )
+        const realMsg = data.message
+        setMessages((prev) => {
+          const withoutTemp = prev.filter((m) => m.id !== tempId)
+          return withoutTemp.some((m) => m.id === realMsg.id)
+            ? withoutTemp
+            : [...withoutTemp, realMsg]
+        })
       }
     } catch {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId))
+      if (trimmed) setInputText(trimmed)
       setErrorMsg('Lỗi kết nối máy chủ CSKH.')
     } finally {
+      if (optimisticPreviewUrl) URL.revokeObjectURL(optimisticPreviewUrl)
       setSending(false)
     }
   }
@@ -284,13 +323,19 @@ export default function SupportChatModal() {
                   <p className="text-xs text-[#C1ECD4] m-0 mt-0.5 flex items-center gap-1.5">
                     <span
                       className={`w-2 h-2 rounded-full inline-block ${
-                        socketConnected ? 'bg-[#4ADE80]' : 'bg-[#FBBF24]'
+                        !isAuthenticated
+                          ? 'bg-white/50'
+                          : socketConnected
+                            ? 'bg-[#4ADE80]'
+                            : 'bg-[#FBBF24]'
                       }`}
                     />
                     <span>
-                      {socketConnected
-                        ? 'Đồng bộ trực tiếp 1-1 qua Socket'
-                        : 'Đang kết nối tới nhân viên CSKH...'}
+                      {!isAuthenticated
+                        ? 'Yêu cầu đăng nhập để kết nối'
+                        : socketConnected
+                          ? 'Đồng bộ trực tiếp 1-1 qua Socket'
+                          : 'Đang kết nối tới nhân viên CSKH...'}
                     </span>
                   </p>
                 </div>
@@ -306,28 +351,79 @@ export default function SupportChatModal() {
               </button>
             </div>
 
-            {/* Thông tin khách vãng lai (nếu chưa đăng nhập & chưa có tin nhắn) */}
-            {!isAuthenticated && messages.length === 0 && (
-              <div className="px-4 py-3 bg-[#EBF3EC] border-b border-[#DDE4DE] grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                  placeholder="Tên của bạn (không bắt buộc)"
-                  className="px-3 py-1.5 rounded-lg border border-[#DDE4DE] bg-white text-xs text-[#1F2937] focus:outline-none focus:border-[#1B4332]"
-                />
-                <input
-                  type="email"
-                  value={guestEmail}
-                  onChange={(e) => setGuestEmail(e.target.value)}
-                  placeholder="Email liên hệ (không bắt buộc)"
-                  className="px-3 py-1.5 rounded-lg border border-[#DDE4DE] bg-white text-xs text-[#1F2937] focus:outline-none focus:border-[#1B4332]"
-                />
-              </div>
-            )}
+            {!isAuthenticated ? (
+              <>
+                <div className="flex-1 p-6 flex flex-col items-center justify-center text-center bg-[#FAF9F6] gap-4">
+                  <div className="w-16 h-16 rounded-2xl bg-[#EBF3EC] text-[#1B4332] flex items-center justify-center">
+                    <Icon name="lock" className="text-[32px]" />
+                  </div>
+                  <div className="space-y-1.5 max-w-xs">
+                    <h4 className="text-base font-bold text-[#1F2937] m-0">
+                      Đăng nhập để chat với CSKH
+                    </h4>
+                    <p className="text-xs text-[#4B5563] leading-relaxed m-0">
+                      Vui lòng đăng nhập tài khoản để trò chuyện trực tiếp với nhân viên CSKH và lưu lại lịch sử hỗ trợ theo tài khoản của bạn.
+                    </p>
+                  </div>
+                  <div className="flex flex-col w-full max-w-[240px] gap-2 mt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsOpen(false)
+                        navigate('/login', { state: { from: `${location.pathname}${location.search}` } })
+                      }}
+                      className="w-full h-10 px-4 rounded-full bg-[#1B4332] hover:bg-[#116C4A] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Icon name="login" className="text-[18px]" />
+                      <span>Đăng nhập ngay</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsOpen(false)
+                        navigate('/register')
+                      }}
+                      className="w-full h-10 px-4 rounded-full border border-[#DDE4DE] bg-white hover:border-[#1B4332] text-[#1F2937] text-sm font-medium inline-flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      Tạo tài khoản mới
+                    </button>
+                  </div>
+                </div>
 
+                <div className="p-3.5 bg-white border-t border-[#DDE4DE] flex items-center gap-2 opacity-60 select-none">
+                  <input
+                    type="text"
+                    disabled
+                    aria-label="Đăng nhập để gửi tin nhắn"
+                    placeholder="Vui lòng đăng nhập để chat với CSKH..."
+                    className="flex-1 rounded-xl border border-[#DDE4DE] bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#4B5563] cursor-not-allowed"
+                  />
+                  <button
+                    type="button"
+                    disabled
+                    aria-label="Đã khóa"
+                    className="h-10 w-10 rounded-xl bg-[#DDE4DE] text-[#4B5563] flex items-center justify-center shrink-0 cursor-not-allowed"
+                  >
+                    <Icon name="lock" className="text-[18px]" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
             {/* Danh sách tin nhắn */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#FAF9F6]">
+              {hasMoreMessages && messages.length > 0 && (
+                <div className="text-center pb-1">
+                  <button
+                    type="button"
+                    disabled={loadingOlderMsgs}
+                    onClick={() => fetchConversation({ beforeId: messages[0].id })}
+                    className="px-3.5 py-1.5 rounded-full border border-[#DDE4DE] bg-white hover:bg-[#EBF3EC] text-[#1B4332] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingOlderMsgs ? 'Đang tải...' : 'Tải tin nhắn cũ hơn'}
+                  </button>
+                </div>
+              )}
               {messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center px-4">
                   <div className="w-14 h-14 rounded-2xl bg-[#EBF3EC] text-[#1B4332] flex items-center justify-center mb-3">
@@ -350,25 +446,26 @@ export default function SupportChatModal() {
                     >
                       <span className="text-[11px] text-[#4B5563] mb-1 px-1">
                         {isCustomer ? 'Bạn' : msg.ten_nguoi_gui || 'CSKH Aether'} ·{' '}
-                        {formatTime(msg.ngay_tao)}
+                        {msg._optimistic ? 'Đang gửi...' : formatTime(msg.ngay_tao)}
                       </span>
                       <div
                         className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
                           isCustomer
                             ? 'bg-[#1B4332] text-white rounded-br-sm'
                             : 'bg-white text-[#1F2937] border border-[#DDE4DE] rounded-bl-sm'
-                        }`}
+                        } ${msg._optimistic ? 'opacity-75' : ''}`}
                       >
                         {msg.hinh_anh && (
                           <a
-                            href={resolveChatImageUrl(msg.hinh_anh)}
+                            href={msg._optimistic ? msg.hinh_anh : resolveChatImageUrl(msg.hinh_anh)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="block"
                           >
                             <img
-                              src={resolveChatImageUrl(msg.hinh_anh)}
+                              src={msg._optimistic ? msg.hinh_anh : resolveChatImageUrl(msg.hinh_anh)}
                               alt="Hình ảnh đính kèm"
+                              loading="lazy"
                               className={`max-w-[220px] max-h-[220px] rounded-xl object-cover border border-black/10 ${
                                 msg.noi_dung ? 'mb-2' : ''
                               }`}
@@ -468,6 +565,8 @@ export default function SupportChatModal() {
                 <span>{sending ? 'Gửi...' : 'Gửi'}</span>
               </button>
             </form>
+              </>
+            )}
           </Motion.div>
         </div>
       )}

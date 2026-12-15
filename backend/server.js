@@ -134,6 +134,32 @@ const actionLimiter = createLimiter(
   }
 )
 
+// 5. Giới hạn nhắn tin CSKH: 30 tin / phút và tối đa 6 ảnh / phút theo từng user
+const supportChatSendLimiter = createLimiter(
+  60 * 1000,
+  30,
+  'Bạn gửi tin nhắn quá nhanh. Vui lòng đợi 1 phút rồi thử lại!',
+  {
+    keyGenerator: (req) => {
+      const auth = req.headers.authorization
+      return auth && auth.startsWith('Bearer ') ? `chat:${auth.slice(-24)}` : `chat:${getIpKey(req)}`
+    },
+  }
+)
+
+const supportChatImageLimiter = createLimiter(
+  60 * 1000,
+  6,
+  'Bạn gửi ảnh quá nhanh (tối đa 6 ảnh/phút). Vui lòng thử lại sau!',
+  {
+    skip: (req) => !String(req.headers['content-type'] || '').includes('multipart/form-data'),
+    keyGenerator: (req) => {
+      const auth = req.headers.authorization
+      return auth && auth.startsWith('Bearer ') ? `chatimg:${auth.slice(-24)}` : `chatimg:${getIpKey(req)}`
+    },
+  }
+)
+
 app.use('/api', globalLimiter)
 app.use('/api/auth/login', authLimiter)
 app.use('/api/auth/google', authLimiter)
@@ -146,6 +172,7 @@ app.use('/api/chatbot', aiLimiter)
 app.use('/api/ocr', aiLimiter)
 app.use('/api/don-hang/checkout', actionLimiter)
 app.post('/api/contact', actionLimiter)
+app.post('/api/support-chat/my/send', supportChatSendLimiter, supportChatImageLimiter)
 
 // ─── Routes ───
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')))

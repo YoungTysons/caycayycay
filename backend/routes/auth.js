@@ -4,7 +4,7 @@ const bcrypt  = require('bcrypt')
 const crypto  = require('crypto')
 const jwt     = require('jsonwebtoken')
 const { prisma } = require('../db')
-const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
+const { verifyToken, requireAdmin, primeUserCache } = require('../middleware/authMiddleware')
 const { sendSecurityOtpEmail } = require('../utils/emailService')
 const { logAudit, getClientIp } = require('../utils/auditLogger')
 const {
@@ -114,6 +114,7 @@ async function verifyRecaptchaToken(token, remoteIp) {
 }
 
 function buildAuthPayload(user, extra = {}) {
+  primeUserCache(user)
   const laAdmin = ADMIN_ROLES.includes(user.vai_tro)
   const laCskh = user.vai_tro === 'CSKH'
   const passwordAgeDays = getPasswordAgeDays(user.ngay_doi_mat_khau)

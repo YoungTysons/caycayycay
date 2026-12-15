@@ -262,7 +262,7 @@ function Header({ onOpenOrders, onOpenProfile }) {
           </div>
 
           {/* Center: Navigation Links */}
-          <nav aria-label="Điều hướng chính" className="hidden lg:flex items-center gap-6">
+          <nav aria-label="Điều hướng chính" className="hidden lg:flex items-center gap-4 xl:gap-6">
             {navLinks.map((link) => {
               const active = isActive(link)
               const cls = `font-label text-label-lg whitespace-nowrap transition-colors duration-state-change ${
@@ -284,13 +284,13 @@ function Header({ onOpenOrders, onOpenProfile }) {
           </nav>
 
           {/* Right: Search & Utility Actions */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {/* Searchbar */}
             <div className="relative hidden sm:block">
               <form
                 onSubmit={handleSearchSubmit}
                 role="search"
-                className="flex items-center w-48 md:w-56 xl:w-64 bg-surface-container-low border border-outline-variant rounded-full px-3.5 py-2 focus-within:border-primary focus-within:bg-surface-container-lowest transition-colors duration-state-change ease-state-change"
+                className="flex items-center w-40 md:w-48 xl:w-56 bg-surface-container-low border border-outline-variant rounded-full px-3.5 py-2 focus-within:border-primary focus-within:bg-surface-container-lowest transition-colors duration-state-change ease-state-change"
               >
                 <input
                   type="search"
@@ -592,18 +592,18 @@ function Header({ onOpenOrders, onOpenProfile }) {
                 </AnimatePresence>
               </div>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <Link
                   id="login-btn"
                   to="/login"
-                  className="px-4 py-2 rounded-full border border-outline-variant text-on-surface hover:border-primary font-label text-label-lg transition-colors"
+                  className="inline-flex items-center justify-center h-9 px-4 rounded-full border border-outline-variant text-on-surface hover:border-primary hover:bg-surface-container-low font-label text-label-md whitespace-nowrap shrink-0 transition-colors"
                 >
                   Đăng nhập
                 </Link>
                 <Link
                   id="register-btn"
                   to="/register"
-                  className="hidden sm:inline-flex px-4 py-2 rounded-full bg-primary text-on-primary hover:bg-secondary font-label text-label-lg transition-colors"
+                  className="hidden sm:inline-flex items-center justify-center h-9 px-4 rounded-full bg-primary text-on-primary hover:bg-secondary font-label text-label-md whitespace-nowrap shrink-0 transition-colors"
                 >
                   Đăng ký
                 </Link>

@@ -1,9 +1,18 @@
 const { PrismaClient } = require('@prisma/client')
 require('dotenv').config()
 
+function withPoolParams(rawUrl) {
+  const poolLimit = Math.max(parseInt(process.env.DB_POOL_LIMIT || '30', 10) || 30, 5)
+  const sep = rawUrl.includes('?') ? '&' : '?'
+  const extra = []
+  if (!/[?&]connection_limit=/i.test(rawUrl)) extra.push(`connection_limit=${poolLimit}`)
+  if (!/[?&]pool_timeout=/i.test(rawUrl)) extra.push('pool_timeout=20')
+  return extra.length ? `${rawUrl}${sep}${extra.join('&')}` : rawUrl
+}
+
 function buildDatabaseUrl() {
   if (process.env.DATABASE_URL && process.env.DATABASE_URL.trim()) {
-    return process.env.DATABASE_URL.trim()
+    return withPoolParams(process.env.DATABASE_URL.trim())
   }
   const host = process.env.DB_HOST || '127.0.0.1'
   const port = process.env.DB_PORT || '3306'
@@ -11,7 +20,7 @@ function buildDatabaseUrl() {
   const user = encodeURIComponent(process.env.DB_USER || 'root')
   const pass = process.env.DB_PASSWORD ? `:${encodeURIComponent(process.env.DB_PASSWORD)}` : ''
   const ssl = process.env.DB_SSL === 'true' ? '?sslaccept=strict' : ''
-  return `mysql://${user}${pass}@${host}:${port}/${db}${ssl}`
+  return withPoolParams(`mysql://${user}${pass}@${host}:${port}/${db}${ssl}`)
 }
 
 const databaseUrl = buildDatabaseUrl()

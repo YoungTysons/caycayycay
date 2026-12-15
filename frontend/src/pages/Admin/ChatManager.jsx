@@ -15,6 +15,7 @@ import {
 } from 'react-icons/fi'
 import { API_ORIGIN } from '../../config'
 import { useAuth } from '../../context/AuthContext'
+import { compressChatImage } from '../../utils/compressImage'
 
 const QUICK_REPLIES = [
   'Xin chào! CSKH Aether có thể hỗ trợ gì cho bạn hôm nay ạ?',
@@ -23,6 +24,11 @@ const QUICK_REPLIES = [
 ]
 
 const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024
+const CONVERSATIONS_PAGE_SIZE = 30
+const MESSAGES_PAGE_SIZE = 50
+const SOCKET_FLUSH_MS = 400
+const CONV_ROW_HEIGHT = 96
+const CONV_OVERSCAN = 6
 const ALLOWED_CHAT_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -81,10 +87,16 @@ export default function ChatManager() {
   const isCSKH = currentUser?.vai_tro === 'CSKH'
 
   const [conversations, setConversations] = useState([])
+  const [hasMoreConversations, setHasMoreConversations] = useState(false)
+  const [loadingMoreConvs, setLoadingMoreConvs] = useState(false)
+  const [serverTotalUnread, setServerTotalUnread] = useState(0)
   const [selectedId, setSelectedId] = useState(null)
   const [activeConv, setActiveConv] = useState(null)
   const [messages, setMessages] = useState([])
+  const [hasMoreMessages, setHasMoreMessages] = useState(false)
+  const [loadingOlderMsgs, setLoadingOlderMsgs] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [replyText, setReplyText] = useState('')
   const [selectedImage, setSelectedImage] = useState(null)
   const [initialLoaded, setInitialLoaded] = useState(false)
@@ -93,12 +105,20 @@ export default function ChatManager() {
   const [errorMsg, setErrorMsg] = useState('')
   const [socketConnected, setSocketConnected] = useState(false)
   const [mobileShowThread, setMobileShowThread] = useState(false)
+  const [convScrollTop, setConvScrollTop] = useState(0)
+  const [convViewportHeight, setConvViewportHeight] = useState(600)
 
   const messagesEndRef = useRef(null)
+  const convListRef = useRef(null)
   const prevMsgCountRef = useRef(0)
+  const skipNextAutoScrollRef = useRef(false)
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
   const fileInputRef = useRef(null)
+  const pendingConvUpdatesRef = useRef(new Map())
+  const flushTimerRef = useRef(null)
+  const conversationsLenRef = useRef(0)
+  conversationsLenRef.current = conversations.length
 
   const clearSelectedImage = useCallback(() => {
     setSelectedImage((prev) => {
@@ -132,49 +152,132 @@ export default function ChatManager() {
     }
   }, [selectedImage])
 
-  const totalUnread = conversations.reduce((sum, c) => sum + Number(c.chua_doc_admin || 0), 0)
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 300)
+    return () => clearTimeout(t)
+  }, [searchQuery])
 
-  const fetchConversations = useCallback(async () => {
-    if (!token) return
-    try {
-      const res = await axios.get(`${API_ORIGIN}/api/support-chat/admin/conversations`, {
-        headers: { Authorization: `Bearer ${token}` },
+  const localUnread = conversations.reduce((sum, c) => sum + Number(c.chua_doc_admin || 0), 0)
+  const totalUnread = Math.max(serverTotalUnread, localUnread)
+
+  const scheduleConversationFlush = useCallback(() => {
+    if (flushTimerRef.current) return
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null
+      const updates = pendingConvUpdatesRef.current
+      if (updates.size === 0) return
+      const batch = Array.from(updates.values())
+      updates.clear()
+
+      setConversations((prev) => {
+        const byId = new Map(prev.map((c) => [c.id, c]))
+        for (const conv of batch) {
+          const existing = byId.get(conv.id)
+          byId.set(conv.id, existing ? { ...existing, ...conv } : conv)
+        }
+        return sortConversations(Array.from(byId.values()))
       })
-      if (res.data?.success) {
-        const list = sortConversations(res.data.conversations || [])
-        setConversations(list)
-        setSelectedId((prev) => {
-          if (prev && list.some((c) => c.id === prev)) return prev
-          return list.length > 0 ? list[0].id : null
-        })
-        setErrorMsg('')
+
+      const activeUpdate = batch.find((c) => c.id === selectedIdRef.current)
+      if (activeUpdate) {
+        setActiveConv((prev) => (prev ? { ...prev, ...activeUpdate } : activeUpdate))
       }
-    } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Không thể tải danh sách hội thoại')
-    } finally {
-      setInitialLoaded(true)
+    }, SOCKET_FLUSH_MS)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current)
+        flushTimerRef.current = null
+      }
     }
-  }, [token])
+  }, [])
+
+  const fetchConversations = useCallback(
+    async ({ append = false } = {}) => {
+      if (!token) return
+      const offset = append ? conversationsLenRef.current : 0
+      if (append) setLoadingMoreConvs(true)
+      try {
+        const params = new URLSearchParams({
+          limit: String(CONVERSATIONS_PAGE_SIZE),
+          offset: String(offset),
+        })
+        if (debouncedSearch) params.set('q', debouncedSearch)
+
+        const res = await axios.get(
+          `${API_ORIGIN}/api/support-chat/admin/conversations?${params.toString()}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        )
+        if (res.data?.success) {
+          const incoming = res.data.conversations || []
+          setHasMoreConversations(Boolean(res.data.hasMore))
+          setServerTotalUnread(Number(res.data.totalUnread || 0))
+          setConversations((prev) => {
+            if (!append) {
+              const sorted = sortConversations(incoming)
+              setSelectedId((prevSel) => {
+                if (prevSel && sorted.some((c) => c.id === prevSel)) return prevSel
+                return sorted.length > 0 ? sorted[0].id : null
+              })
+              return sorted
+            }
+            const byId = new Map(prev.map((c) => [c.id, c]))
+            for (const c of incoming) {
+              byId.set(c.id, c)
+            }
+            return sortConversations(Array.from(byId.values()))
+          })
+          setErrorMsg('')
+        }
+      } catch (err) {
+        setErrorMsg(err.response?.data?.message || 'Không thể tải danh sách hội thoại')
+      } finally {
+        if (append) setLoadingMoreConvs(false)
+        setInitialLoaded(true)
+      }
+    },
+    [token, debouncedSearch]
+  )
 
   const fetchMessages = useCallback(
-    async (convId, silent = false) => {
+    async (convId, silent = false, { beforeId = null } = {}) => {
       if (!token || !convId) return
-      if (!silent) setLoadingMsgs(true)
+      if (beforeId) {
+        setLoadingOlderMsgs(true)
+      } else if (!silent) {
+        setLoadingMsgs(true)
+      }
       try {
+        const params = new URLSearchParams({ limit: String(MESSAGES_PAGE_SIZE) })
+        if (beforeId) params.set('beforeId', String(beforeId))
+
         const res = await axios.get(
-          `${API_ORIGIN}/api/support-chat/admin/conversations/${convId}/messages`,
+          `${API_ORIGIN}/api/support-chat/admin/conversations/${convId}/messages?${params.toString()}`,
           { headers: { Authorization: `Bearer ${token}` } }
         )
         if (res.data?.success) {
           const updatedConv = res.data.conversation || null
-          setActiveConv(updatedConv)
-          setMessages(res.data.messages || [])
-          if (updatedConv) {
-            setConversations((prev) =>
-              sortConversations(
-                prev.map((c) => (c.id === convId ? { ...c, ...updatedConv, chua_doc_admin: 0 } : c))
+          const incomingMsgs = res.data.messages || []
+          setHasMoreMessages(Boolean(res.data.hasMore))
+          if (beforeId) {
+            skipNextAutoScrollRef.current = true
+            setMessages((prev) => {
+              const seen = new Set(prev.map((m) => m.id))
+              const older = incomingMsgs.filter((m) => !seen.has(m.id))
+              return [...older, ...prev]
+            })
+          } else {
+            setActiveConv(updatedConv)
+            setMessages(incomingMsgs)
+            if (updatedConv) {
+              setConversations((prev) =>
+                sortConversations(
+                  prev.map((c) => (c.id === convId ? { ...c, ...updatedConv, chua_doc_admin: 0 } : c))
+                )
               )
-            )
+            }
           }
           setErrorMsg('')
         }
@@ -189,7 +292,11 @@ export default function ChatManager() {
           setErrorMsg(err.response?.data?.message || 'Không thể tải tin nhắn')
         }
       } finally {
-        if (!silent) setLoadingMsgs(false)
+        if (beforeId) {
+          setLoadingOlderMsgs(false)
+        } else if (!silent) {
+          setLoadingMsgs(false)
+        }
       }
     },
     [token]
@@ -226,19 +333,12 @@ export default function ChatManager() {
 
     socket.on('support:conversation_updated', ({ conversation }) => {
       if (!conversation) return
-      setConversations((prev) => {
-        const exists = prev.some((c) => c.id === conversation.id)
-        const nextList = exists
-          ? prev.map((c) => (c.id === conversation.id ? { ...c, ...conversation } : c))
-          : [conversation, ...prev]
-        return sortConversations(nextList)
-      })
-      if (selectedIdRef.current === conversation.id) {
-        setActiveConv((prev) => (prev ? { ...prev, ...conversation } : conversation))
-      }
+      pendingConvUpdatesRef.current.set(conversation.id, conversation)
+      scheduleConversationFlush()
     })
 
     socket.on('support:conversation_removed', ({ conversationId }) => {
+      pendingConvUpdatesRef.current.delete(conversationId)
       setConversations((prev) => prev.filter((c) => c.id !== conversationId))
       if (selectedIdRef.current === conversationId) {
         setSelectedId(null)
@@ -256,14 +356,10 @@ export default function ChatManager() {
         if (message.nguoi_gui === 'customer') {
           fetchMessages(convId, true)
         }
-      } else if (conversation) {
-        setConversations((prev) => {
-          const exists = prev.some((c) => c.id === conversation.id)
-          const nextList = exists
-            ? prev.map((c) => (c.id === conversation.id ? { ...c, ...conversation } : c))
-            : [conversation, ...prev]
-          return sortConversations(nextList)
-        })
+      }
+      if (conversation) {
+        pendingConvUpdatesRef.current.set(conversation.id, conversation)
+        scheduleConversationFlush()
       }
     })
 
@@ -289,9 +385,14 @@ export default function ChatManager() {
       clearInterval(fallbackTimer)
       socket.disconnect()
     }
-  }, [token, fetchConversations, fetchMessages])
+  }, [token, fetchConversations, fetchMessages, scheduleConversationFlush])
 
   useEffect(() => {
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false
+      prevMsgCountRef.current = messages.length
+      return
+    }
     if (messages.length > prevMsgCountRef.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
@@ -304,49 +405,90 @@ export default function ChatManager() {
     prevMsgCountRef.current = 0
   }
 
+  useEffect(() => {
+    const el = convListRef.current
+    if (!el) return
+    const updateHeight = () => {
+      if (el.clientHeight > 0) setConvViewportHeight(el.clientHeight)
+    }
+    updateHeight()
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateHeight)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }
+    window.addEventListener('resize', updateHeight)
+    return () => window.removeEventListener('resize', updateHeight)
+  }, [])
+
   const handleSend = async (e) => {
     e?.preventDefault()
     const trimmed = replyText.trim()
-    if ((!trimmed && !selectedImage?.file) || !selectedId || sending) return
+    const fileToSend = selectedImage?.file || null
+    if ((!trimmed && !fileToSend) || !selectedId || sending) return
 
+    const targetConvId = selectedId
+    const tempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    const optimisticPreviewUrl = fileToSend ? URL.createObjectURL(fileToSend) : null
+    const optimisticMsg = {
+      id: tempId,
+      id_cuoc_tro_chuyen: targetConvId,
+      nguoi_gui: 'admin',
+      ten_nguoi_gui: currentUser?.ho_ten || 'CSKH Aether',
+      noi_dung: trimmed,
+      hinh_anh: optimisticPreviewUrl,
+      ngay_tao: new Date().toISOString(),
+      _optimistic: true,
+    }
+
+    setMessages((prev) => [...prev, optimisticMsg])
+    setReplyText('')
+    clearSelectedImage()
     setSending(true)
     setErrorMsg('')
+
     try {
       let res
-      if (selectedImage?.file) {
+      if (fileToSend) {
+        const compressedFile = await compressChatImage(fileToSend)
         const formData = new FormData()
-        formData.append('image', selectedImage.file)
+        formData.append('image', compressedFile)
         if (trimmed) formData.append('noi_dung', trimmed)
         res = await axios.post(
-          `${API_ORIGIN}/api/support-chat/admin/conversations/${selectedId}/send`,
+          `${API_ORIGIN}/api/support-chat/admin/conversations/${targetConvId}/send`,
           formData,
           { headers: { Authorization: `Bearer ${token}` } }
         )
       } else {
         res = await axios.post(
-          `${API_ORIGIN}/api/support-chat/admin/conversations/${selectedId}/send`,
+          `${API_ORIGIN}/api/support-chat/admin/conversations/${targetConvId}/send`,
           { noi_dung: trimmed },
           { headers: { Authorization: `Bearer ${token}` } }
         )
       }
       if (res.data?.success && res.data.message) {
-        setReplyText('')
-        clearSelectedImage()
-        setMessages((prev) =>
-          prev.some((m) => m.id === res.data.message.id) ? prev : [...prev, res.data.message]
-        )
+        const realMsg = res.data.message
+        setMessages((prev) => {
+          const withoutTemp = prev.filter((m) => m.id !== tempId)
+          return withoutTemp.some((m) => m.id === realMsg.id)
+            ? withoutTemp
+            : [...withoutTemp, realMsg]
+        })
         if (res.data.conversation) {
           setActiveConv(res.data.conversation)
           setConversations((prev) =>
             sortConversations(
-              prev.map((c) => (c.id === selectedId ? { ...c, ...res.data.conversation } : c))
+              prev.map((c) => (c.id === targetConvId ? { ...c, ...res.data.conversation } : c))
             )
           )
         }
       }
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId))
+      if (trimmed) setReplyText(trimmed)
       setErrorMsg(err.response?.data?.message || 'Không thể gửi phản hồi')
     } finally {
+      if (optimisticPreviewUrl) URL.revokeObjectURL(optimisticPreviewUrl)
       setSending(false)
     }
   }
@@ -361,6 +503,16 @@ export default function ChatManager() {
       (c.ten_cskh || '').toLowerCase().includes(q)
     )
   })
+
+  // Virtual Scrolling: chỉ render các dòng hội thoại đang nằm trong vùng nhìn thấy + overscan
+  const totalVirtualHeight = filteredConversations.length * CONV_ROW_HEIGHT
+  const virtualStartIdx = Math.max(0, Math.floor(convScrollTop / CONV_ROW_HEIGHT) - CONV_OVERSCAN)
+  const virtualEndIdx = Math.min(
+    filteredConversations.length,
+    Math.ceil((convScrollTop + convViewportHeight) / CONV_ROW_HEIGHT) + CONV_OVERSCAN
+  )
+  const visibleConversations = filteredConversations.slice(virtualStartIdx, virtualEndIdx)
+  const virtualOffsetY = virtualStartIdx * CONV_ROW_HEIGHT
 
   const renderOwnerBadge = (conv) => {
     if (!conv?.id_cskh) {
@@ -462,7 +614,11 @@ export default function ChatManager() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-[#DDE4DE]/60">
+          <div
+            ref={convListRef}
+            onScroll={(e) => setConvScrollTop(e.currentTarget.scrollTop)}
+            className="flex-1 overflow-y-auto"
+          >
             {!initialLoaded ? (
               <div className="p-6 text-center text-sm text-[#4B5563]">
                 Đang tải cuộc trò chuyện...
@@ -472,66 +628,88 @@ export default function ChatManager() {
                 Chưa có cuộc trò chuyện nào thuộc quyền xử lý của bạn.
               </div>
             ) : (
-              filteredConversations.map((conv) => {
-                const isSelected = conv.id === selectedId
-                const unread = Number(conv.chua_doc_admin || 0)
-                const initial = (conv.ten_khach || 'K').trim().charAt(0).toUpperCase()
-                return (
-                  <button
-                    key={conv.id}
-                    type="button"
-                    onClick={() => handleSelectConversation(conv)}
-                    className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer border-l-4 ${
-                      isSelected
-                        ? 'bg-[#EBF3EC] border-l-[#1B4332]'
-                        : 'bg-transparent border-l-transparent hover:bg-[#EBF3EC]/50'
-                    }`}
+              <>
+                <div style={{ height: `${totalVirtualHeight}px`, position: 'relative' }}>
+                  <div
+                    style={{ transform: `translateY(${virtualOffsetY}px)` }}
+                    className="divide-y divide-[#DDE4DE]/60"
                   >
-                    <div
-                      className={`w-10 h-10 rounded-full flex items-center justify-center font-semibold text-sm shrink-0 ${
-                        isSelected
-                          ? 'bg-[#1B4332] text-white'
-                          : 'bg-[#C1ECD4] text-[#1B4332]'
-                      }`}
-                    >
-                      {initial}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm text-[#1F2937] truncate">
-                          {conv.ten_khach || 'Khách vãng lai'}
-                        </span>
-                        <span className="text-[11px] text-[#4B5563] shrink-0">
-                          {formatDateTime(conv.ngay_cap_nhat)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-1">
-                        <p className="text-xs text-[#4B5563] truncate m-0">
-                          {conv.nguoi_gui_cuoi === 'admin' ? 'CSKH: ' : ''}
-                          {conv.tin_nhan_cuoi || 'Bắt đầu trò chuyện'}
-                        </p>
-                        {unread > 0 && (
-                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#1B4332] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                            {unread}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        {renderOwnerBadge(conv)}
-                        <span
-                          className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
-                            conv.id_nguoi_dung
-                              ? 'bg-[#C1ECD4]/70 text-[#1B4332]'
-                              : 'bg-[#FFFFFF] border border-[#DDE4DE] text-[#4B5563]'
+                    {visibleConversations.map((conv) => {
+                      const isSelected = conv.id === selectedId
+                      const unread = Number(conv.chua_doc_admin || 0)
+                      const initial = (conv.ten_khach || 'K').trim().charAt(0).toUpperCase()
+                      return (
+                        <button
+                          key={conv.id}
+                          type="button"
+                          onClick={() => handleSelectConversation(conv)}
+                          style={{ height: `${CONV_ROW_HEIGHT}px` }}
+                          className={`w-full box-border text-left px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer border-l-4 overflow-hidden ${
+                            isSelected
+                              ? 'bg-[#EBF3EC] border-l-[#1B4332]'
+                              : 'bg-transparent border-l-transparent hover:bg-[#EBF3EC]/50'
                           }`}
                         >
-                          {conv.id_nguoi_dung ? 'Thành viên' : 'Khách vãng lai'}
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-                )
-              })
+                          <div
+                            className={`w-10 h-10 rounded-full flex items-center justify-center font-semibold text-sm shrink-0 ${
+                              isSelected
+                                ? 'bg-[#1B4332] text-white'
+                                : 'bg-[#C1ECD4] text-[#1B4332]'
+                            }`}
+                          >
+                            {initial}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-sm text-[#1F2937] truncate">
+                                {conv.ten_khach || 'Khách hàng'}
+                              </span>
+                              <span className="text-[11px] text-[#4B5563] shrink-0">
+                                {formatDateTime(conv.ngay_cap_nhat)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 mt-1">
+                              <p className="text-xs text-[#4B5563] truncate m-0">
+                                {conv.nguoi_gui_cuoi === 'admin' ? 'CSKH: ' : ''}
+                                {conv.tin_nhan_cuoi || 'Bắt đầu trò chuyện'}
+                              </p>
+                              {unread > 0 && (
+                                <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#1B4332] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                                  {unread}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
+                              {renderOwnerBadge(conv)}
+                              <span
+                                className={`text-[10px] font-medium px-2 py-0.5 rounded-full shrink-0 ${
+                                  conv.id_nguoi_dung
+                                    ? 'bg-[#C1ECD4]/70 text-[#1B4332]'
+                                    : 'bg-[#FFFFFF] border border-[#DDE4DE] text-[#4B5563]'
+                                }`}
+                              >
+                                {conv.id_nguoi_dung ? 'Thành viên' : 'Khách vãng lai'}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                {hasMoreConversations && (
+                  <div className="p-3 text-center border-t border-[#DDE4DE]/60">
+                    <button
+                      type="button"
+                      disabled={loadingMoreConvs}
+                      onClick={() => fetchConversations({ append: true })}
+                      className="w-full py-2 px-3 rounded-xl border border-[#DDE4DE] bg-white hover:bg-[#EBF3EC] text-[#1B4332] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingMoreConvs ? 'Đang tải thêm...' : `Tải thêm ${CONVERSATIONS_PAGE_SIZE} hội thoại`}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </aside>
@@ -603,6 +781,18 @@ export default function ChatManager() {
 
               {/* Danh sách tin nhắn */}
               <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                {hasMoreMessages && messages.length > 0 && (
+                  <div className="text-center pb-2">
+                    <button
+                      type="button"
+                      disabled={loadingOlderMsgs}
+                      onClick={() => fetchMessages(selectedId, true, { beforeId: messages[0].id })}
+                      className="px-3.5 py-1.5 rounded-full border border-[#DDE4DE] bg-white hover:bg-[#EBF3EC] text-[#1B4332] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingOlderMsgs ? 'Đang tải...' : 'Tải tin nhắn cũ hơn'}
+                    </button>
+                  </div>
+                )}
                 {loadingMsgs && messages.length === 0 ? (
                   <div className="text-center text-sm text-[#4B5563] py-8">
                     Đang tải lịch sử tin nhắn...
@@ -621,25 +811,26 @@ export default function ChatManager() {
                       >
                         <span className="text-[11px] text-[#4B5563] mb-1 px-1">
                           {msg.ten_nguoi_gui || (isStaff ? 'CSKH Aether' : 'Khách hàng')} ·{' '}
-                          {formatTime(msg.ngay_tao)}
+                          {msg._optimistic ? 'Đang gửi...' : formatTime(msg.ngay_tao)}
                         </span>
                         <div
                           className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-2xs ${
                             isStaff
                               ? 'bg-[#1B4332] text-white rounded-br-sm'
                               : 'bg-[#FFFFFF] text-[#1F2937] border border-[#DDE4DE] rounded-bl-sm'
-                          }`}
+                          } ${msg._optimistic ? 'opacity-75' : ''}`}
                         >
                           {msg.hinh_anh && (
                             <a
-                              href={resolveChatImageUrl(msg.hinh_anh)}
+                              href={msg._optimistic ? msg.hinh_anh : resolveChatImageUrl(msg.hinh_anh)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="block"
                             >
                               <img
-                                src={resolveChatImageUrl(msg.hinh_anh)}
+                                src={msg._optimistic ? msg.hinh_anh : resolveChatImageUrl(msg.hinh_anh)}
                                 alt="Hình ảnh đính kèm"
+                                loading="lazy"
                                 className={`max-w-[240px] max-h-[240px] rounded-xl object-cover border border-black/10 ${
                                   msg.noi_dung ? 'mb-2' : ''
                                 }`}

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { AnimatePresence, motion as Motion } from 'framer-motion'
 import { API_BASE } from '../../config'
+import { useAuth } from '../../context/AuthContext'
 import { useCart } from '../../context/CartContext'
 import { formatVND, getImageUrl } from '../../utils/format'
 import { showToast } from '../Toast/Toast'
@@ -24,12 +25,21 @@ const createWelcomeMessage = () => ({
 const Chatbot = () => {
   const navigate = useNavigate()
   const location = useLocation()
+  const { currentUser, token } = useAuth()
   const { cartItems } = useCart()
+  const isAuthenticated = Boolean(currentUser && token)
   const [isOpen, setIsOpen] = useState(false)
   const [messages, setMessages] = useState([createWelcomeMessage()])
   const [inputValue, setInputValue] = useState('')
   const [isTyping, setIsTyping] = useState(false)
   const messagesEndRef = useRef(null)
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setMessages([createWelcomeMessage()])
+      setInputValue('')
+    }
+  }, [isAuthenticated])
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -55,6 +65,14 @@ const Chatbot = () => {
   }, [isOpen])
 
   const sendMessage = async (textToSend) => {
+    if (!isAuthenticated) {
+      showToast({
+        type: 'info',
+        title: 'Yêu cầu đăng nhập',
+        message: 'Vui lòng đăng nhập để sử dụng Trợ lý Aether AI.',
+      })
+      return
+    }
     const userText = (textToSend || '').trim()
     if (!userText || isTyping) return
 
@@ -80,10 +98,10 @@ const Chatbot = () => {
         ? cartItems.map((item) => ({ id: item.id, quantity: item.quantity }))
         : []
 
-      const token = sessionStorage.getItem('token')
+      const authToken = token || sessionStorage.getItem('token')
       const headers = { 'Content-Type': 'application/json' }
-      if (token) {
-        headers.Authorization = `Bearer ${token}`
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`
       }
 
       const res = await fetch(`${API_BASE}/chatbot/chat`, {
@@ -95,6 +113,9 @@ const Chatbot = () => {
       const data = await res.json()
 
       if (!res.ok) {
+        if (res.status === 401) {
+          throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục sử dụng Aether AI.')
+        }
         throw new Error(data.error || data.message || 'Chatbot tạm thời không phản hồi')
       }
 
@@ -183,14 +204,16 @@ const Chatbot = () => {
               >
                 <Icon name="remove" className="text-[18px]" />
               </button>
-              <button
-                type="button"
-                aria-label="Làm mới hội thoại"
-                onClick={handleRefresh}
-                className="w-8 h-8 rounded-full hover:bg-secondary inline-flex items-center justify-center transition-colors"
-              >
-                <Icon name="refresh" className="text-[18px]" />
-              </button>
+              {isAuthenticated && (
+                <button
+                  type="button"
+                  aria-label="Làm mới hội thoại"
+                  onClick={handleRefresh}
+                  className="w-8 h-8 rounded-full hover:bg-secondary inline-flex items-center justify-center transition-colors"
+                >
+                  <Icon name="refresh" className="text-[18px]" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Đóng chat"
@@ -202,19 +225,78 @@ const Chatbot = () => {
             </div>
           </header>
 
-          {/* 2. Quick Suggestion Chips */}
-          <div className="bg-surface-container-low border-b border-outline-variant px-3 py-2.5 flex items-center gap-2 overflow-x-auto shrink-0">
-            {QUICK_CHIPS.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                onClick={() => sendMessage(prompt)}
-                className="shrink-0 px-3 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface hover:border-primary hover:bg-secondary-container transition-colors font-label text-label-md"
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
+          {!isAuthenticated ? (
+            <>
+              <div className="flex-1 p-6 flex flex-col items-center justify-center text-center bg-surface gap-4">
+                <div className="w-16 h-16 rounded-full bg-secondary-container text-primary flex items-center justify-center">
+                  <Icon name="lock" className="text-[32px]" />
+                </div>
+                <div className="space-y-1.5 max-w-[280px]">
+                  <h3 className="font-title text-title-md text-on-surface font-semibold">
+                    Đăng nhập để sử dụng Aether AI
+                  </h3>
+                  <p className="font-body text-body-md text-on-surface-variant">
+                    Tính năng trợ lý tư vấn cây cảnh và hỗ trợ đặt hàng chỉ dành cho thành viên đã đăng nhập.
+                  </p>
+                </div>
+                <div className="flex flex-col w-full max-w-[240px] gap-2 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOpen(false)
+                      navigate('/login', { state: { from: `${location.pathname}${location.search}` } })
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-full bg-primary text-on-primary hover:bg-secondary font-label text-label-md transition-colors"
+                  >
+                    <Icon name="login" className="text-[18px]" />
+                    <span>Đăng nhập ngay</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOpen(false)
+                      navigate('/register')
+                    }}
+                    className="w-full inline-flex items-center justify-center h-10 px-4 rounded-full border border-outline-variant text-on-surface hover:border-primary hover:bg-surface-container-low font-label text-label-md transition-colors"
+                  >
+                    Tạo tài khoản mới
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-surface-container-lowest border-t border-outline-variant px-3 py-2.5 flex items-center gap-2 shrink-0 opacity-60 select-none">
+                <input
+                  type="text"
+                  disabled
+                  aria-label="Đăng nhập để trò chuyện"
+                  placeholder="Vui lòng đăng nhập để trò chuyện..."
+                  className="flex-1 bg-surface-container-low border border-outline-variant rounded-full px-3.5 py-2 text-body-md text-on-surface-variant cursor-not-allowed"
+                />
+                <button
+                  type="button"
+                  disabled
+                  aria-label="Đã khóa"
+                  className="w-9 h-9 rounded-full bg-outline-variant text-on-surface-variant inline-flex items-center justify-center shrink-0 cursor-not-allowed"
+                >
+                  <Icon name="lock" className="text-[18px]" />
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* 2. Quick Suggestion Chips */}
+              <div className="bg-surface-container-low border-b border-outline-variant px-3 py-2.5 flex items-center gap-2 overflow-x-auto shrink-0">
+                {QUICK_CHIPS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => sendMessage(prompt)}
+                    className="shrink-0 px-3 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface hover:border-primary hover:bg-secondary-container transition-colors font-label text-label-md"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
 
           {/* 3. Conversation Thread */}
           <div className="flex-1 p-3.5 flex flex-col gap-3 bg-surface overflow-y-auto">
@@ -373,6 +455,8 @@ const Chatbot = () => {
               <Icon name="send" className="text-[18px]" />
             </button>
           </form>
+            </>
+          )}
           </Motion.section>
         )}
       </AnimatePresence>
@@ -385,12 +469,12 @@ const Chatbot = () => {
         className="inline-flex items-center gap-2.5 px-4 py-3 rounded-full bg-primary text-on-primary shadow-xl hover:bg-secondary transition-colors"
       >
         <span className="relative flex items-center justify-center">
-          <Icon name={isOpen ? 'close' : 'eco'} className="text-[22px]" />
-          {!isOpen && (
+          <Icon name={isOpen ? 'close' : isAuthenticated ? 'eco' : 'lock'} className="text-[22px]" />
+          {!isOpen && isAuthenticated && (
             <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-sage-leaf border border-primary" />
           )}
         </span>
-        <span className="font-label text-label-lg">Hỏi Aether AI</span>
+        <span className="font-label text-label-lg whitespace-nowrap">Hỏi Aether AI</span>
       </button>
     </div>
   )

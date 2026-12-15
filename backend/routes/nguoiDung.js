@@ -2,7 +2,7 @@ const express = require('express')
 const router = express.Router()
 const bcrypt = require('bcrypt')
 const { prisma, query } = require('../db')
-const { verifyToken, requireAdmin, ADMIN_ROLES } = require('../middleware/authMiddleware')
+const { verifyToken, requireAdmin, invalidateUserCache, ADMIN_ROLES } = require('../middleware/authMiddleware')
 const { logAudit } = require('../utils/auditLogger')
 const { normalizeShippingAddress, validateShippingAddress } = require('../utils/addressValidator')
 
@@ -304,6 +304,7 @@ router.patch('/:id/role', verifyToken, requireAdmin, async (req, res) => {
       `UPDATE NguoiDung SET vai_tro = @vaiTro, la_admin = @laAdmin, dang_hoat_dong = @active WHERE id = @id`,
       { id: targetId, vaiTro: finalRole, laAdmin, active: finalActive }
     )
+    invalidateUserCache(targetId)
     logAudit(req, 'CAP_NHAT_VAI_TRO', `NguoiDung#${targetId}`, `role=${finalRole},active=${finalActive}`)
     res.json({ success: true, message: 'Cập nhật tài khoản thành công!', vai_tro: finalRole, dang_hoat_dong: finalActive })
   } catch (err) {
