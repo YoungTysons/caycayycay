@@ -50,6 +50,7 @@ export default function SupportChatModal() {
   const [hasMoreMessages, setHasMoreMessages] = useState(false)
   const [loadingOlderMsgs, setLoadingOlderMsgs] = useState(false)
   const [inputText, setInputText] = useState('')
+  const [handoffNotice, setHandoffNotice] = useState(false)
   const [selectedImage, setSelectedImage] = useState(null)
   const [sending, setSending] = useState(false)
   const [socketConnected, setSocketConnected] = useState(false)
@@ -148,9 +149,14 @@ export default function SupportChatModal() {
   }, [isAuthenticated, clearSelectedImage])
 
   useEffect(() => {
-    const handleOpen = () => {
+    const handleOpen = (e) => {
       setIsOpen(true)
       setErrorMsg('')
+      const prefill = e?.detail?.handoffMessage
+      if (typeof prefill === 'string' && prefill.trim()) {
+        setInputText(prefill.trim())
+        setHandoffNotice(true)
+      }
     }
     window.addEventListener('open-support-chat', handleOpen)
     return () => window.removeEventListener('open-support-chat', handleOpen)
@@ -239,6 +245,7 @@ export default function SupportChatModal() {
 
     setMessages((prev) => [...prev, optimisticMsg])
     setInputText('')
+    setHandoffNotice(false)
     clearSelectedImage()
     setSending(true)
     setErrorMsg('')
@@ -480,6 +487,20 @@ export default function SupportChatModal() {
               )}
               <div ref={messagesEndRef} />
             </div>
+
+            {handoffNotice && (
+              <div className="px-4 py-2 bg-[#EBF3EC] text-[#1B4332] text-xs border-t border-[#DDE4DE] flex items-center justify-between gap-2">
+                <span>Đã điền sẵn tóm tắt từ Aether AI — bấm Gửi để chuyển tới CSKH/Admin.</span>
+                <button
+                  type="button"
+                  onClick={() => setHandoffNotice(false)}
+                  className="text-[#1B4332] hover:opacity-70 font-semibold cursor-pointer shrink-0"
+                  aria-label="Ẩn thông báo"
+                >
+                  ×
+                </button>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="px-4 py-2 bg-[#FDECEA] text-[#97472E] text-xs border-t border-[#F5C2C7]">

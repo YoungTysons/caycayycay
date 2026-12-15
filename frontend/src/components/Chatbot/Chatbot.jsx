@@ -26,7 +26,7 @@ const Chatbot = () => {
   const navigate = useNavigate()
   const location = useLocation()
   const { currentUser, token } = useAuth()
-  const { cartItems } = useCart()
+  const { cartItems, removeItem, clearCart } = useCart()
   const isAuthenticated = Boolean(currentUser && token)
   const [isOpen, setIsOpen] = useState(false)
   const [messages, setMessages] = useState([createWelcomeMessage()])
@@ -64,7 +64,7 @@ const Chatbot = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isOpen])
 
-  const sendMessage = async (textToSend) => {
+  const sendMessage = async (textToSend, { confirmOrder = false } = {}) => {
     if (!isAuthenticated) {
       showToast({
         type: 'info',
@@ -107,7 +107,12 @@ const Chatbot = () => {
       const res = await fetch(`${API_BASE}/chatbot/chat`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ message: userText, history, cartItems: compactCart }),
+        body: JSON.stringify({
+          message: userText,
+          history,
+          cartItems: compactCart,
+          confirmOrder,
+        }),
       })
 
       const data = await res.json()
@@ -120,9 +125,15 @@ const Chatbot = () => {
       }
 
       if (data.createdOrder) {
+        if (data.clearCart) {
+          clearCart()
+        } else if (Array.isArray(data.orderedProductIds) && data.orderedProductIds.length > 0) {
+          data.orderedProductIds.forEach((pid) => removeItem(Number(pid)))
+        }
+
         showToast({
           type: 'success',
-          title: `Đã tạo đơn #${data.createdOrder.orderId}`,
+          title: `Đã tạo đơn ${data.createdOrder.ma_don_hang || `#${data.createdOrder.orderId}`}`,
           message: 'Trợ lý Aether AI đã lên đơn hàng thành công cho bạn!',
         })
       }
@@ -132,6 +143,8 @@ const Chatbot = () => {
         text: data.text || 'Mình đã xử lý yêu cầu của bạn.',
         products: Array.isArray(data.products) ? data.products : [],
         createdOrder: data.createdOrder || null,
+        pendingOrderConfirmation: data.pendingOrderConfirmation || null,
+        handoff: data.handoff || null,
         requiresLogin: Boolean(data.requiresLogin),
         sender: 'bot',
         time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
@@ -160,6 +173,29 @@ const Chatbot = () => {
 
   const handleRefresh = () => {
     setMessages([createWelcomeMessage()])
+  }
+
+  const handleTransferToSupport = (reason) => {
+    const recentUserTexts = messages
+      .filter((m) => m.sender === 'user' && m.text)
+      .slice(-3)
+      .map((m) => `- ${m.text.trim().slice(0, 250)}`)
+
+    const summaryLines = [
+      '[Chuyển từ Trợ lý Aether AI]',
+      `• Vấn đề cần hỗ trợ: ${reason || 'Hỗ trợ trực tiếp từ CSKH'}`,
+    ]
+    if (recentUserTexts.length > 0) {
+      summaryLines.push('• Nội dung khách vừa trao đổi:', ...recentUserTexts)
+    }
+
+    const handoffMessage = summaryLines.join('\n')
+    setIsOpen(false)
+    window.dispatchEvent(
+      new CustomEvent('open-support-chat', {
+        detail: { handoffMessage },
+      })
+    )
   }
 
   return (
@@ -329,6 +365,73 @@ const Chatbot = () => {
                           <Icon name="login" className="text-[16px]" />
                           <span>Đăng nhập ngay</span>
                         </button>
+                      </div>
+                    )}
+                    {msg.handoff?.recommended && (
+                      <div className="mt-2.5 p-3 rounded-lg bg-secondary-container/40 border border-primary/30 flex flex-col gap-2">
+                        <div className="text-[12px] text-on-surface-variant">
+                          Chủ đề: <strong className="text-on-surface">{msg.handoff.reason}</strong>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleTransferToSupport(msg.handoff.reason)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-on-primary hover:bg-secondary transition-colors font-label text-label-md"
+                        >
+                          <Icon name="support_agent" className="text-[18px]" />
+                          <span>Chuyển sang Chat 1-1 với CSKH</span>
+                        </button>
+                      </div>
+                    )}
+                    {msg.pendingOrderConfirmation && (
+                      <div className="mt-2.5 p-3 rounded-lg bg-secondary-container/40 border border-primary/30 flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-title text-label-lg text-primary font-semibold">
+                            Xác nhận đơn hàng
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-surface-container-lowest border border-outline-variant text-[11px] font-medium text-on-surface">
+                            {msg.pendingOrderConfirmation.paymentMethod}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-on-surface-variant flex flex-col gap-0.5">
+                          {msg.pendingOrderConfirmation.items?.map((it) => (
+                            <span key={it.productId}>
+                              • <strong className="text-on-surface">{it.ten_san_pham}</strong> x{it.quantity}
+                            </span>
+                          ))}
+                          <span>
+                            Người nhận: <strong className="text-on-surface">{msg.pendingOrderConfirmation.recipientName}</strong> ({msg.pendingOrderConfirmation.recipientPhone})
+                          </span>
+                          <span>Địa chỉ: {msg.pendingOrderConfirmation.shippingAddress}</span>
+                          <span>
+                            Tổng cộng (gồm ship {formatVND(msg.pendingOrderConfirmation.shippingFee)}):{' '}
+                            <strong className="text-primary font-mono">
+                              {formatVND(msg.pendingOrderConfirmation.totalAmount)}
+                            </strong>
+                          </span>
+                        </div>
+                        {messages[messages.length - 1]?.id === msg.id && (
+                          <div className="flex flex-wrap gap-2 mt-1">
+                            <button
+                              type="button"
+                              disabled={isTyping}
+                              onClick={() =>
+                                sendMessage('Tôi xác nhận đặt đơn hàng trên', { confirmOrder: true })
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-50 transition-colors font-label text-label-sm"
+                            >
+                              <Icon name="check_circle" className="text-[15px]" />
+                              <span>Xác nhận đặt đơn</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isTyping}
+                              onClick={() => setInputValue('Mình muốn chỉnh sửa lại đơn hàng: ')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest text-on-surface hover:border-primary disabled:opacity-50 transition-colors font-label text-label-sm"
+                            >
+                              <span>Chỉnh sửa</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                     {msg.createdOrder && (

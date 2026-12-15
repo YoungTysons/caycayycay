@@ -6,6 +6,23 @@ const { normalizeShippingAddress, validateShippingAddress } = require('./address
 const { PayOS } = require('@payos/node')
 
 const DEFAULT_SHIPPING_FEE = 15000
+const ORDER_IDEMPOTENCY_WINDOW_MS = 60 * 1000
+const recentChatbotOrders = new Map()
+
+function buildOrderFingerprint(userId, mergedMap) {
+  const itemsSig = Array.from(mergedMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([pid, qty]) => `${pid}:${qty}`)
+    .join(',')
+  return `${Number(userId)}|${itemsSig}`
+}
+
+function pruneExpiredOrderFingerprints(now) {
+  if (recentChatbotOrders.size < 200) return
+  for (const [key, entry] of recentChatbotOrders.entries()) {
+    if (entry.expiresAt <= now) recentChatbotOrders.delete(key)
+  }
+}
 
 let payosClient = null
 try {
@@ -243,6 +260,26 @@ async function createOrderFromChatbot({
   const normalizedPayment = paymentMethod === 'Chuyển khoản' ? 'Chuyển khoản' : 'COD'
   const initialStatus = normalizedPayment === 'Chuyển khoản' ? 'Chờ thanh toán' : 'Chờ xác nhận'
 
+  // Chống trùng lặp đơn hàng trong cửa sổ 60 giây (Idempotency Window)
+  const now = Date.now()
+  pruneExpiredOrderFingerprints(now)
+  const fingerprint = buildOrderFingerprint(userId, mergedMap)
+  const existingRecent = recentChatbotOrders.get(fingerprint)
+  if (existingRecent && existingRecent.expiresAt > now) {
+    const waitSecs = Math.max(1, Math.ceil((existingRecent.expiresAt - now) / 1000))
+    const codeLabel = existingRecent.ma_don_hang ? ` (${existingRecent.ma_don_hang})` : ''
+    return {
+      success: false,
+      duplicateBlocked: true,
+      message: `Đơn hàng giống hệt vừa được xử lý${codeLabel}. Vui lòng đợi ${waitSecs} giây nếu bạn thực sự muốn đặt thêm đơn tương tự.`,
+    }
+  }
+  recentChatbotOrders.set(fingerprint, {
+    expiresAt: now + ORDER_IDEMPOTENCY_WINDOW_MS,
+    orderId: null,
+    ma_don_hang: null,
+  })
+
   let orderId = null
   let maDonHang = null
   const resolvedItems = []
@@ -328,6 +365,11 @@ async function createOrderFromChatbot({
 
     orderId = txResult.id
     maDonHang = txResult.ma_don_hang || `DH${String(orderId).padStart(3, '0')}`
+    recentChatbotOrders.set(fingerprint, {
+      expiresAt: Date.now() + ORDER_IDEMPOTENCY_WINDOW_MS,
+      orderId,
+      ma_don_hang: maDonHang,
+    })
 
     // Lưu địa chỉ mới nếu khách chưa từng lưu trước đó
     try {
@@ -450,11 +492,13 @@ async function createOrderFromChatbot({
         recipientPhone: finalPhone,
         shippingAddress: finalAddress,
         items: resolvedItems,
+        orderedProductIds: resolvedItems.map((i) => i.id),
         checkoutUrl,
         estimatedDeliveryDate: emailResult?.estimatedDeliveryDate || null,
       },
     }
   } catch (err) {
+    recentChatbotOrders.delete(fingerprint)
     if (err.clientMessage) {
       return { success: false, message: err.clientMessage }
     }
