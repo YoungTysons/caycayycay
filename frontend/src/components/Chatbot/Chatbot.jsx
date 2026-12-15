@@ -32,6 +32,8 @@ const Chatbot = () => {
   const [messages, setMessages] = useState([createWelcomeMessage()])
   const [inputValue, setInputValue] = useState('')
   const [isTyping, setIsTyping] = useState(false)
+  const [confirmPaymentOverride, setConfirmPaymentOverride] = useState({})
+  const [paidOrderIds, setPaidOrderIds] = useState({})
   const messagesEndRef = useRef(null)
 
   useEffect(() => {
@@ -64,7 +66,61 @@ const Chatbot = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isOpen])
 
-  const sendMessage = async (textToSend, { confirmOrder = false } = {}) => {
+  // Tự động kiểm tra trạng thái thanh toán (PayOS) cho các đơn Chuyển khoản vừa tạo trong Chatbot
+  useEffect(() => {
+    if (!isAuthenticated) return
+    const pendingTransferOrders = messages
+      .map((m) => m.createdOrder)
+      .filter(
+        (o) =>
+          o &&
+          o.paymentMethod === 'Chuyển khoản' &&
+          o.status === 'Chờ thanh toán' &&
+          !paidOrderIds[o.orderId]
+      )
+    if (pendingTransferOrders.length === 0) return
+
+    const authToken = token || sessionStorage.getItem('token')
+    if (!authToken) return
+
+    const pollInterval = setInterval(async () => {
+      for (const ord of pendingTransferOrders) {
+        try {
+          const res = await fetch(`${API_BASE}/don-hang/status/${ord.orderId}`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+          })
+          if (!res.ok) continue
+          const data = await res.json()
+          if (data.status === 'Paid' || data.trang_thai === 'Chờ xác nhận') {
+            setPaidOrderIds((prev) => ({ ...prev, [ord.orderId]: true }))
+            showToast({
+              type: 'success',
+              title: `Thanh toán thành công (${ord.ma_don_hang || `#${ord.orderId}`})!`,
+              message: 'Hệ thống đã xác nhận chuyển khoản và gửi hướng dẫn chăm sóc cây qua Gmail của bạn.',
+              duration: 5000,
+            })
+          }
+        } catch {
+          // Bỏ qua lỗi mạng tạm thời khi polling
+        }
+      }
+    }, 3500)
+
+    return () => clearInterval(pollInterval)
+  }, [messages, paidOrderIds, isAuthenticated, token])
+
+  const copyTransferField = (label, value) => {
+    if (!value) return
+    navigator.clipboard?.writeText(String(value))
+    showToast({
+      type: 'success',
+      title: `Đã sao chép ${label}`,
+      message: String(value),
+      duration: 2000,
+    })
+  }
+
+  const sendMessage = async (textToSend, { confirmOrder = false, paymentMethod = '' } = {}) => {
     if (!isAuthenticated) {
       showToast({
         type: 'info',
@@ -112,6 +168,7 @@ const Chatbot = () => {
           history,
           cartItems: compactCart,
           confirmOrder,
+          ...(paymentMethod ? { paymentMethod } : {}),
         }),
       })
 
@@ -144,6 +201,7 @@ const Chatbot = () => {
         products: Array.isArray(data.products) ? data.products : [],
         createdOrder: data.createdOrder || null,
         pendingOrderConfirmation: data.pendingOrderConfirmation || null,
+        needsPaymentChoice: Boolean(data.needsPaymentChoice),
         handoff: data.handoff || null,
         requiresLogin: Boolean(data.requiresLogin),
         sender: 'bot',
@@ -382,105 +440,290 @@ const Chatbot = () => {
                         </button>
                       </div>
                     )}
-                    {msg.pendingOrderConfirmation && (
-                      <div className="mt-2.5 p-3 rounded-lg bg-secondary-container/40 border border-primary/30 flex flex-col gap-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-title text-label-lg text-primary font-semibold">
-                            Xác nhận đơn hàng
+                    {msg.needsPaymentChoice &&
+                      !msg.pendingOrderConfirmation &&
+                      !msg.createdOrder &&
+                      messages[messages.length - 1]?.id === msg.id && (
+                        <div className="mt-2.5 p-2.5 rounded-lg bg-secondary-container/40 border border-primary/30 flex flex-col gap-2">
+                          <span className="font-label text-label-sm text-on-surface-variant">
+                            Chọn hình thức thanh toán:
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-surface-container-lowest border border-outline-variant text-[11px] font-medium text-on-surface">
-                            {msg.pendingOrderConfirmation.paymentMethod}
-                          </span>
-                        </div>
-                        <div className="text-[12px] text-on-surface-variant flex flex-col gap-0.5">
-                          {msg.pendingOrderConfirmation.items?.map((it) => (
-                            <span key={it.productId}>
-                              • <strong className="text-on-surface">{it.ten_san_pham}</strong> x{it.quantity}
-                            </span>
-                          ))}
-                          <span>
-                            Người nhận: <strong className="text-on-surface">{msg.pendingOrderConfirmation.recipientName}</strong> ({msg.pendingOrderConfirmation.recipientPhone})
-                          </span>
-                          <span>Địa chỉ: {msg.pendingOrderConfirmation.shippingAddress}</span>
-                          <span>
-                            Tổng cộng (gồm ship {formatVND(msg.pendingOrderConfirmation.shippingFee)}):{' '}
-                            <strong className="text-primary font-mono">
-                              {formatVND(msg.pendingOrderConfirmation.totalAmount)}
-                            </strong>
-                          </span>
-                        </div>
-                        {messages[messages.length - 1]?.id === msg.id && (
-                          <div className="flex flex-wrap gap-2 mt-1">
+                          <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
                               disabled={isTyping}
                               onClick={() =>
-                                sendMessage('Tôi xác nhận đặt đơn hàng trên', { confirmOrder: true })
+                                sendMessage('Mình chọn thanh toán Ship COD khi nhận hàng', {
+                                  paymentMethod: 'COD',
+                                })
                               }
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-50 transition-colors font-label text-label-sm"
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant hover:border-primary hover:bg-secondary-container text-on-surface disabled:opacity-50 transition-colors font-label text-label-sm"
                             >
-                              <Icon name="check_circle" className="text-[15px]" />
-                              <span>Xác nhận đặt đơn</span>
+                              <Icon name="local_shipping" className="text-[16px] text-primary" />
+                              <span>Ship COD</span>
                             </button>
                             <button
                               type="button"
                               disabled={isTyping}
-                              onClick={() => setInputValue('Mình muốn chỉnh sửa lại đơn hàng: ')}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest text-on-surface hover:border-primary disabled:opacity-50 transition-colors font-label text-label-sm"
+                              onClick={() =>
+                                sendMessage('Mình chọn thanh toán Chuyển khoản QR', {
+                                  paymentMethod: 'Chuyển khoản',
+                                })
+                              }
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-primary text-on-primary hover:bg-secondary disabled:opacity-50 transition-colors font-label text-label-sm"
                             >
-                              <span>Chỉnh sửa</span>
+                              <Icon name="qr_code_2" className="text-[16px]" />
+                              <span>Chuyển khoản</span>
                             </button>
                           </div>
-                        )}
+                        </div>
+                      )}
+                    {msg.pendingOrderConfirmation && (
+                      <div className="mt-2.5 p-3 rounded-lg bg-secondary-container/40 border border-primary/30 flex flex-col gap-2">
+                        {(() => {
+                          const activePayment =
+                            confirmPaymentOverride[msg.id] ||
+                            msg.pendingOrderConfirmation.paymentMethod ||
+                            'COD'
+                          const isLatestMsg = messages[messages.length - 1]?.id === msg.id
+                          return (
+                            <>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-title text-label-lg text-primary font-semibold">
+                                  Xác nhận đơn hàng
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-surface-container-lowest border border-outline-variant text-[11px] font-medium text-on-surface">
+                                  {activePayment === 'Chuyển khoản' ? 'Chuyển khoản QR' : 'Ship COD'}
+                                </span>
+                              </div>
+                              <div className="text-[12px] text-on-surface-variant flex flex-col gap-0.5">
+                                {msg.pendingOrderConfirmation.items?.map((it) => (
+                                  <span key={it.productId}>
+                                    • <strong className="text-on-surface">{it.ten_san_pham}</strong> x{it.quantity}
+                                  </span>
+                                ))}
+                                <span>
+                                  Người nhận: <strong className="text-on-surface">{msg.pendingOrderConfirmation.recipientName}</strong> ({msg.pendingOrderConfirmation.recipientPhone})
+                                </span>
+                                <span>Địa chỉ: {msg.pendingOrderConfirmation.shippingAddress}</span>
+                                <span>
+                                  Tổng cộng (gồm ship {formatVND(msg.pendingOrderConfirmation.shippingFee)}):{' '}
+                                  <strong className="text-primary font-mono">
+                                    {formatVND(msg.pendingOrderConfirmation.totalAmount)}
+                                  </strong>
+                                </span>
+                              </div>
+                              {isLatestMsg && (
+                                <>
+                                  <div className="grid grid-cols-2 gap-1.5 mt-1">
+                                    <button
+                                      type="button"
+                                      disabled={isTyping}
+                                      onClick={() =>
+                                        setConfirmPaymentOverride((prev) => ({ ...prev, [msg.id]: 'COD' }))
+                                      }
+                                      className={`px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors ${
+                                        activePayment === 'COD'
+                                          ? 'border-primary bg-primary/15 text-primary'
+                                          : 'border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:border-primary'
+                                      }`}
+                                    >
+                                      Ship COD
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isTyping}
+                                      onClick={() =>
+                                        setConfirmPaymentOverride((prev) => ({
+                                          ...prev,
+                                          [msg.id]: 'Chuyển khoản',
+                                        }))
+                                      }
+                                      className={`px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors ${
+                                        activePayment === 'Chuyển khoản'
+                                          ? 'border-primary bg-primary/15 text-primary'
+                                          : 'border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:border-primary'
+                                      }`}
+                                    >
+                                      Chuyển khoản QR
+                                    </button>
+                                  </div>
+                                  <div className="flex flex-wrap gap-2 mt-1">
+                                    <button
+                                      type="button"
+                                      disabled={isTyping}
+                                      onClick={() =>
+                                        sendMessage(
+                                          `Tôi xác nhận đặt đơn hàng trên (${activePayment === 'Chuyển khoản' ? 'Chuyển khoản' : 'Ship COD'})`,
+                                          { confirmOrder: true, paymentMethod: activePayment }
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-50 transition-colors font-label text-label-sm"
+                                    >
+                                      <Icon name="check_circle" className="text-[15px]" />
+                                      <span>Xác nhận đặt đơn</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isTyping}
+                                      onClick={() => setInputValue('Mình muốn chỉnh sửa lại đơn hàng: ')}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest text-on-surface hover:border-primary disabled:opacity-50 transition-colors font-label text-label-sm"
+                                    >
+                                      <span>Chỉnh sửa</span>
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </>
+                          )
+                        })()}
                       </div>
                     )}
                     {msg.createdOrder && (
-                      <div className="mt-2.5 p-3 rounded-lg bg-primary-container/25 border border-primary/30 flex flex-col gap-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-title text-label-lg text-primary font-semibold">
-                            Đơn hàng #{msg.createdOrder.orderId}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full bg-primary text-on-primary text-[11px] font-medium">
-                            {msg.createdOrder.status}
-                          </span>
-                        </div>
-                        <div className="text-[12px] text-on-surface-variant flex flex-col gap-0.5">
-                          <span>
-                            Người nhận: <strong className="text-on-surface">{msg.createdOrder.recipientName}</strong> ({msg.createdOrder.recipientPhone})
-                          </span>
-                          <span>Địa chỉ: {msg.createdOrder.shippingAddress}</span>
-                          <span>
-                            Thanh toán: {msg.createdOrder.paymentMethod} • Tổng:{' '}
-                            <strong className="text-primary font-mono">{formatVND(msg.createdOrder.totalAmount)}</strong>
-                          </span>
-                          {msg.createdOrder.estimatedDeliveryDate && (
-                            <span>Dự kiến giao: {msg.createdOrder.estimatedDeliveryDate}</span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap gap-2 mt-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsOpen(false)
-                              navigate('/my-orders')
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary transition-colors font-label text-label-sm"
-                          >
-                            <Icon name="receipt_long" className="text-[15px]" />
-                            <span>Xem đơn hàng</span>
-                          </button>
-                          {msg.createdOrder.checkoutUrl && (
-                            <a
-                              href={msg.createdOrder.checkoutUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-tertiary text-on-tertiary hover:bg-primary transition-colors font-label text-label-sm"
-                            >
-                              <Icon name="qr_code_2" className="text-[15px]" />
-                              <span>Thanh toán ngay</span>
-                            </a>
-                          )}
-                        </div>
+                      <div className="mt-2.5 p-3 rounded-lg bg-primary-container/25 border border-primary/30 flex flex-col gap-2.5">
+                        {(() => {
+                          const ord = msg.createdOrder
+                          const isPaid = Boolean(paidOrderIds[ord.orderId])
+                          const isTransfer = ord.paymentMethod === 'Chuyển khoản'
+                          const qrSrc =
+                            ord.qrImageUrl ||
+                            (ord.qrCode
+                              ? `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(ord.qrCode)}`
+                              : null)
+                          const tf = ord.transferInfo
+                          const displayCode = ord.ma_don_hang || `#${ord.orderId}`
+
+                          return (
+                            <>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-title text-label-lg text-primary font-semibold font-mono">
+                                  {displayCode}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                    isPaid
+                                      ? 'bg-primary text-on-primary'
+                                      : isTransfer
+                                        ? 'bg-tertiary-container text-on-tertiary-container'
+                                        : 'bg-primary text-on-primary'
+                                  }`}
+                                >
+                                  {isPaid ? 'Đã thanh toán' : ord.status}
+                                </span>
+                              </div>
+
+                              <div className="text-[12px] text-on-surface-variant flex flex-col gap-0.5">
+                                <span>
+                                  Người nhận: <strong className="text-on-surface">{ord.recipientName}</strong> ({ord.recipientPhone})
+                                </span>
+                                <span>Địa chỉ: {ord.shippingAddress}</span>
+                                <span>
+                                  Thanh toán: <strong className="text-on-surface">{isTransfer ? 'Chuyển khoản' : 'Ship COD'}</strong> • Tổng:{' '}
+                                  <strong className="text-primary font-mono">{formatVND(ord.totalAmount)}</strong>
+                                </span>
+                                {ord.estimatedDeliveryDate && (
+                                  <span>Dự kiến giao: {ord.estimatedDeliveryDate}</span>
+                                )}
+                              </div>
+
+                              {isTransfer && !isPaid && (qrSrc || tf) && (
+                                <div className="p-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant flex flex-col items-center gap-2">
+                                  <span className="font-label text-label-sm text-primary font-semibold">
+                                    Quét mã VietQR để chuyển khoản
+                                  </span>
+                                  {qrSrc && (
+                                    <img
+                                      src={qrSrc}
+                                      alt={`Mã QR thanh toán đơn ${displayCode}`}
+                                      className="w-44 h-44 rounded-lg border border-outline-variant p-1.5 bg-white object-contain"
+                                    />
+                                  )}
+                                  {tf && (
+                                    <div className="w-full text-[11.5px] text-on-surface-variant bg-surface-container-low rounded-md p-2 flex flex-col gap-1">
+                                      {tf.bankName && (
+                                        <div className="flex justify-between gap-2">
+                                          <span>Ngân hàng:</span>
+                                          <strong className="text-on-surface text-right">{tf.bankName}</strong>
+                                        </div>
+                                      )}
+                                      {tf.accountName && (
+                                        <div className="flex justify-between gap-2">
+                                          <span>Chủ TK:</span>
+                                          <strong className="text-on-surface text-right">{tf.accountName}</strong>
+                                        </div>
+                                      )}
+                                      {tf.accountNumber && (
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span>Số TK:</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => copyTransferField('số tài khoản', tf.accountNumber)}
+                                            className="inline-flex items-center gap-1 font-mono font-semibold text-primary hover:underline"
+                                          >
+                                            <span>{tf.accountNumber}</span>
+                                            <Icon name="content_copy" className="text-[13px]" />
+                                          </button>
+                                        </div>
+                                      )}
+                                      <div className="flex justify-between gap-2">
+                                        <span>Số tiền:</span>
+                                        <strong className="text-primary font-mono">{formatVND(tf.amount || ord.totalAmount)}</strong>
+                                      </div>
+                                      {tf.description && (
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span>Nội dung CK:</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => copyTransferField('nội dung chuyển khoản', tf.description)}
+                                            className="inline-flex items-center gap-1 font-mono font-semibold text-on-surface hover:text-primary hover:underline"
+                                          >
+                                            <span>{tf.description}</span>
+                                            <Icon name="content_copy" className="text-[13px]" />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                  <span className="text-[11px] text-secondary animate-pulse">
+                                    Đang tự động kiểm tra thanh toán (hiệu lực 10 phút)...
+                                  </span>
+                                </div>
+                              )}
+
+                              {isTransfer && isPaid && (
+                                <div className="px-2.5 py-2 rounded-md bg-secondary-container/60 text-[12px] text-primary font-medium flex items-center gap-1.5">
+                                  <Icon name="check_circle" className="text-[16px]" />
+                                  <span>Đã nhận chuyển khoản thành công! Đơn hàng đang chờ xác nhận.</span>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap gap-2 mt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsOpen(false)
+                                    navigate('/my-orders')
+                                  }}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary transition-colors font-label text-label-sm"
+                                >
+                                  <Icon name="receipt_long" className="text-[15px]" />
+                                  <span>Xem đơn hàng</span>
+                                </button>
+                                {ord.checkoutUrl && !isPaid && (
+                                  <a
+                                    href={ord.checkoutUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-tertiary text-on-tertiary hover:bg-primary transition-colors font-label text-label-sm"
+                                  >
+                                    <Icon name="open_in_new" className="text-[15px]" />
+                                    <span>Mở trang PayOS</span>
+                                  </a>
+                                )}
+                              </div>
+                            </>
+                          )
+                        })()}
                       </div>
                     )}
                     {msg.products && msg.products.length > 0 && (

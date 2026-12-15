@@ -5,8 +5,8 @@ const { prisma, query } = require('../db')
 const { verifyToken, requireAdmin } = require('../middleware/authMiddleware')
 const { getJwtSecret } = require('../utils/security')
 const { logAudit } = require('../utils/auditLogger')
-const { sendOrderConfirmationEmail } = require('../utils/emailService')
-const { setupCareForOrder, activateCareOnDelivered } = require('../utils/plantCareAgent')
+const { sendOrderConfirmationEmail, sendTransferThankYouAndCareEmail } = require('../utils/emailService')
+const { setupCareForOrder, activateCareOnDelivered, getOrderCareProfiles } = require('../utils/plantCareAgent')
 const {
   generateOrderCode,
   maskName,
@@ -574,7 +574,7 @@ async function processSuccessfulTransferPayment(orderId) {
   }
 
   const orderRes = await query(
-    `SELECT d.id, d.id_nguoi_dung, d.tong_tien_hang, d.dia_chi_giao_hang,
+    `SELECT d.id, d.ma_don_hang, d.id_nguoi_dung, d.tong_tien_hang, d.dia_chi_giao_hang,
             d.PaymentStatus, d.nhan_thong_bao_cham_soc,
             n.email, n.ho_ten, n.so_dien_thoai
      FROM DonHang d
@@ -585,6 +585,7 @@ async function processSuccessfulTransferPayment(orderId) {
 
   if (!orderRes.recordset.length) return null
   const order = orderRes.recordset[0]
+  const orderLabel = order.ma_don_hang || `#${orderId}`
 
   // Kiểm tra chắc chắn cột thanh toán PaymentStatus đã là 'Paid' trước khi gửi mail
   if (String(order.PaymentStatus || '').trim().toUpperCase() !== 'PAID') {
@@ -602,17 +603,18 @@ async function processSuccessfulTransferPayment(orderId) {
   try {
     await query(
       `INSERT INTO ThongBao (id_nguoi_dung, tieu_de, noi_dung, loai, ngay_tao)
-       VALUES (@uid, 'Thanh toán thành công', @msg, 'DonHang', UTC_TIMESTAMP())`,
+       VALUES (@uid, @title, @msg, 'DonHang', UTC_TIMESTAMP())`,
       {
         uid: order.id_nguoi_dung,
-        msg: `Cảm ơn bạn đã chuyển khoản thành công đơn hàng #${orderId}! Chúng tôi đã gửi thông tin hướng dẫn chăm sóc cây qua Gmail của bạn.`,
+        title: `Thanh toán thành công (${orderLabel})`,
+        msg: `Cảm ơn bạn đã chuyển khoản thành công đơn hàng ${orderLabel}! Chúng tôi đã gửi thông tin hướng dẫn chăm sóc cây qua Gmail của bạn.`,
       }
     )
     const maThu = 'TN' + String(Date.now()).slice(-6) + orderId
     await query(
       `INSERT INTO ThuChi (ma_giao_dich, loai, danh_muc, mo_ta, so_tien, ngay_giao_dich)
        VALUES (@ma, 'Thu', 'Bán hàng', @moTa, @soTien, UTC_DATE())`,
-      { ma: maThu, moTa: `Đơn hàng #${orderId} (Chuyển khoản)`, soTien: order.tong_tien_hang }
+      { ma: maThu, moTa: `Đơn hàng ${orderLabel} (#${orderId}) (Chuyển khoản)`, soTien: order.tong_tien_hang }
     )
   } catch (nErr) {
     console.error('Lỗi thông báo/thu chi thanh toán chuyển khoản:', nErr.message)
@@ -632,6 +634,7 @@ async function processSuccessfulTransferPayment(orderId) {
     const orderProfiles = await getOrderCareProfiles(orderId)
     emailResult = await sendTransferThankYouAndCareEmail({
       orderId,
+      maDonHang: order.ma_don_hang,
       toEmail: order.email,
       customerName: order.ho_ten,
       customerPhone: order.so_dien_thoai,
@@ -690,45 +693,10 @@ router.get('/status/:id', verifyToken, async (req, res) => {
         console.log(`📡 Phản hồi từ PayOS cho đơn #${id}:`, paymentInfo.status)
 
         if (paymentInfo.status === 'PAID' || paymentInfo.status === 'paid') {
-          console.log(`💰 Xác nhận thanh toán THÀNH CÔNG cho đơn #${id}. Đang cập nhật DB...`)
-          await prisma.donHang.update({
-            where: { id },
-            data: {
-              trang_thai_don_hang: 'Chờ xác nhận',
-              PaymentStatus: 'Paid',
-              PaymentDate: new Date()
-            }
-          })
+          console.log(`💰 Xác nhận thanh toán THÀNH CÔNG cho đơn #${id}. Đang cập nhật DB & gửi Gmail chăm sóc cây...`)
+          await processSuccessfulTransferPayment(id)
           order.trang_thai = 'Chờ xác nhận'
           order.status = 'Paid'
-
-          try {
-            const orderLabel = dbOrder.ma_don_hang || `#${id}`
-            if (dbOrder.id_nguoi_dung) {
-              await prisma.thongBao.create({
-                data: {
-                  id_nguoi_dung: dbOrder.id_nguoi_dung,
-                  tieu_de: `Đặt hàng thành công (${orderLabel})`,
-                  noi_dung: `Thanh toán đơn hàng ${orderLabel} đã được xác nhận. Chúng tôi sẽ xử lý và giao hàng sớm nhất!`,
-                  loai: 'DonHang',
-                  ngay_tao: new Date()
-                }
-              })
-            }
-            const maThu = 'TN' + String(Date.now()).slice(-6) + id
-            await prisma.thuChi.create({
-              data: {
-                ma_giao_dich: maThu,
-                loai: 'Thu',
-                danh_muc: 'Bán hàng',
-                mo_ta: `Đơn hàng ${orderLabel} (#${id}) (Chuyển khoản)`,
-                so_tien: Number(dbOrder.tong_tien_hang || 0),
-                ngay_giao_dich: new Date()
-              }
-            })
-          } catch (nErr) {
-            console.error('Lỗi thông báo thanh toán:', nErr)
-          }
         }
       } catch (payosErr) {
         console.error(`❌ Lỗi khi hỏi PayOS cho đơn #${id}:`, payosErr.message)
@@ -805,51 +773,18 @@ router.post('/payment-webhook', async (req, res) => {
 
     if (webhookData.description === 'success' || req.body.code === '00') {
       const payosOrderCode = BigInt(webhookData.orderCode)
-
-      await prisma.donHang.updateMany({
-        where: { PayOSOrderCode: payosOrderCode },
-        data: {
-          trang_thai_don_hang: 'Chờ xác nhận',
-          PaymentStatus: 'Paid',
-          PaymentDate: new Date()
-        }
-      })
-
       console.log(`✅ Đã nhận thanh toán PayOS cho mã code #${webhookData.orderCode}`)
 
       try {
         const orderInfo = await prisma.donHang.findFirst({
           where: { PayOSOrderCode: payosOrderCode },
-          select: { id: true, ma_don_hang: true, id_nguoi_dung: true, tong_tien_hang: true }
+          select: { id: true }
         })
         if (orderInfo) {
-          const { id: oid, ma_don_hang, id_nguoi_dung: uid, tong_tien_hang: tongTien } = orderInfo
-          const orderLabel = ma_don_hang || `#${oid}`
-          if (uid) {
-            await prisma.thongBao.create({
-              data: {
-                id_nguoi_dung: uid,
-                tieu_de: `Đặt hàng thành công (${orderLabel})`,
-                noi_dung: `Thanh toán đơn hàng ${orderLabel} đã được xác nhận. Chúng tôi sẽ xử lý và giao hàng sớm nhất!`,
-                loai: 'DonHang',
-                ngay_tao: new Date()
-              }
-            })
-          }
-          const maThu = 'TN' + String(Date.now()).slice(-6) + oid
-          await prisma.thuChi.create({
-            data: {
-              ma_giao_dich: maThu,
-              loai: 'Thu',
-              danh_muc: 'Bán hàng',
-              mo_ta: `Đơn hàng ${orderLabel} (#${oid}) (Chuyển khoản)`,
-              so_tien: Number(tongTien || 0),
-              ngay_giao_dich: new Date()
-            }
-          })
+          await processSuccessfulTransferPayment(orderInfo.id)
         }
       } catch (nErr) {
-        console.error('Lỗi thông báo webhook:', nErr)
+        console.error('Lỗi xử lý sau thanh toán webhook:', nErr)
       }
     }
 

@@ -186,7 +186,7 @@ async function getCustomerRecentOrders(userId, limit = 5) {
   const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 5, 1), 10)
   const result = await query(
     `SELECT d.id, d.ma_don_hang, d.tong_tien_hang, d.dia_chi_giao_hang, d.phuong_thuc_thanh_toan,
-            d.trang_thai_don_hang, d.ngay_dat,
+            d.trang_thai_don_hang, d.PaymentStatus, d.ngay_dat,
             (
               SELECT GROUP_CONCAT(CONCAT(s.ten_san_pham, ' x', c.so_luong) SEPARATOR ', ')
               FROM ChiTietDonHang c
@@ -200,6 +200,34 @@ async function getCustomerRecentOrders(userId, limit = 5) {
     { userId }
   )
   return result.recordset || []
+}
+
+/**
+ * Tra cứu 1 đơn hàng cụ thể của chính khách hàng theo mã đơn hàng (ma_don_hang) hoặc ID số.
+ */
+async function getCustomerOrderByCode(userId, rawCode) {
+  const cleanCode = String(rawCode || '').trim().toUpperCase()
+  if (!cleanCode) return null
+
+  const numericMatch = cleanCode.match(/^(?:DH)?#?(\d+)$/i)
+  const numericId = numericMatch ? parseInt(numericMatch[1], 10) : null
+
+  const result = await query(
+    `SELECT d.id, d.ma_don_hang, d.tong_tien_hang, d.dia_chi_giao_hang, d.phuong_thuc_thanh_toan,
+            d.trang_thai_don_hang, d.PaymentStatus, d.ngay_dat,
+            (
+              SELECT GROUP_CONCAT(CONCAT(s.ten_san_pham, ' x', c.so_luong) SEPARATOR ', ')
+              FROM ChiTietDonHang c
+              INNER JOIN SanPham s ON c.id_san_pham = s.id
+              WHERE c.id_don_hang = d.id
+            ) AS san_pham
+     FROM DonHang d
+     WHERE d.id_nguoi_dung = @userId
+       AND (UPPER(d.ma_don_hang) = @cleanCode ${numericId ? 'OR d.id = @numericId' : ''})
+     LIMIT 1`,
+    { userId, cleanCode, ...(numericId ? { numericId } : {}) }
+  )
+  return result.recordset?.[0] || null
 }
 
 /**
@@ -437,36 +465,94 @@ async function createOrderFromChatbot({
     }
 
     let checkoutUrl = null
-    if (normalizedPayment === 'Chuyển khoản' && payosClient) {
-      try {
-        const frontendOrigin = process.env.FRONTEND_URL || 'http://localhost:5173'
-        const orderCode = Number(orderId.toString() + Date.now().toString().slice(-6))
-        const paymentLinkResponse = await payosClient.paymentRequests.create({
-          orderCode,
-          amount: Math.round(totalAmountFinal),
-          description: `AetherOrder ${orderId}`,
-          items: resolvedItems.map((item) => ({
-            name: item.ten_san_pham,
-            quantity: item.quantity,
-            price: item.gia_ban,
-          })),
-          returnUrl: `${frontendOrigin}/my-orders`,
-          cancelUrl: `${frontendOrigin}/checkout`,
-          expiredAt: Math.floor(Date.now() / 1000) + 600,
-        })
+    let qrCode = null
+    let qrImageUrl = null
+    let transferInfo = null
 
-        checkoutUrl = paymentLinkResponse.checkoutUrl || null
-        await query(
-          'UPDATE DonHang SET PayOSOrderCode = @code, PayOSCheckoutUrl = @url, PayOSQrCode = @qrCode WHERE id = @id',
-          {
-            code: paymentLinkResponse.orderCode,
-            url: checkoutUrl || '',
-            qrCode: paymentLinkResponse.qrCode || '',
-            id: orderId,
+    if (normalizedPayment === 'Chuyển khoản') {
+      // Shop chỉ dùng 1 tài khoản MB Bank (PayOS) nên cố định tên ngân hàng
+      const SHOP_BANK_NAME = process.env.SHOP_BANK_NAME || 'MB Bank'
+      const transferMemo = `Aether ${maDonHang}`.slice(0, 25)
+
+      if (payosClient) {
+        try {
+          const frontendOrigin = process.env.FRONTEND_URL || 'http://localhost:5173'
+          const orderCode = Number(orderId.toString() + Date.now().toString().slice(-6))
+          const paymentLinkResponse = await payosClient.paymentRequests.create({
+            orderCode,
+            amount: Math.round(totalAmountFinal),
+            description: transferMemo,
+            items: resolvedItems.map((item) => ({
+              name: item.ten_san_pham,
+              quantity: item.quantity,
+              price: item.gia_ban,
+            })),
+            returnUrl: `${frontendOrigin}/my-orders`,
+            cancelUrl: `${frontendOrigin}/checkout`,
+            expiredAt: Math.floor(Date.now() / 1000) + 600,
+          })
+
+          checkoutUrl = paymentLinkResponse.checkoutUrl || null
+          qrCode = paymentLinkResponse.qrCode || null
+          if (qrCode) {
+            qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qrCode)}`
           }
-        )
-      } catch (payosErr) {
-        console.error('[Chatbot Order] PayOS error:', payosErr.message)
+          transferInfo = {
+            bankBin: paymentLinkResponse.bin || null,
+            bankName: SHOP_BANK_NAME,
+            accountNumber: paymentLinkResponse.accountNumber || '',
+            accountName: paymentLinkResponse.accountName || '',
+            amount: Math.round(totalAmountFinal),
+            description: paymentLinkResponse.description || transferMemo,
+            payosOrderCode: paymentLinkResponse.orderCode || orderCode,
+            expiresInSeconds: 600,
+          }
+
+          await query(
+            'UPDATE DonHang SET PayOSOrderCode = @code, PayOSCheckoutUrl = @url, PayOSQrCode = @qrCode WHERE id = @id',
+            {
+              code: paymentLinkResponse.orderCode,
+              url: checkoutUrl || '',
+              qrCode: qrCode || '',
+              id: orderId,
+            }
+          )
+        } catch (payosErr) {
+          console.error('[Chatbot Order] PayOS error:', payosErr.message)
+        }
+      }
+
+      // Fallback lấy tài khoản ngân hàng mặc định từ bảng TaiKhoanThuHuong nếu PayOS chưa trả được mã QR
+      if (!qrImageUrl && !transferInfo) {
+        try {
+          let bank = await prisma.taiKhoanThuHuong.findFirst({
+            where: { is_mac_dinh: true, trang_thai: true },
+          })
+          if (!bank) {
+            bank = await prisma.taiKhoanThuHuong.findFirst({ where: { trang_thai: true } })
+          }
+          if (bank) {
+            const bankSlug = String(bank.ten_ngan_hang || '')
+              .split('-')[0]
+              .replace(/\s+/g, '')
+              .trim()
+            if (bankSlug && bank.so_tai_khoan) {
+              qrImageUrl = `https://img.vietqr.io/image/${encodeURIComponent(bankSlug)}-${encodeURIComponent(bank.so_tai_khoan)}-compact2.png?amount=${Math.round(totalAmountFinal)}&addInfo=${encodeURIComponent(transferMemo)}&accountName=${encodeURIComponent(bank.chu_tai_khoan || '')}`
+            }
+            transferInfo = {
+              bankBin: null,
+              bankName: bank.ten_ngan_hang,
+              accountNumber: bank.so_tai_khoan,
+              accountName: bank.chu_tai_khoan,
+              amount: Math.round(totalAmountFinal),
+              description: transferMemo,
+              payosOrderCode: null,
+              expiresInSeconds: 600,
+            }
+          }
+        } catch (bankErr) {
+          console.error('[Chatbot Order] Fallback bank-info error:', bankErr.message)
+        }
       }
     }
 
@@ -494,6 +580,9 @@ async function createOrderFromChatbot({
         items: resolvedItems,
         orderedProductIds: resolvedItems.map((i) => i.id),
         checkoutUrl,
+        qrCode,
+        qrImageUrl,
+        transferInfo,
         estimatedDeliveryDate: emailResult?.estimatedDeliveryDate || null,
       },
     }
@@ -515,5 +604,6 @@ module.exports = {
   getCustomerOrderProfile,
   saveCustomerAddress,
   getCustomerRecentOrders,
+  getCustomerOrderByCode,
   createOrderFromChatbot,
 }

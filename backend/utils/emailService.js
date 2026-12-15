@@ -585,6 +585,7 @@ async function sendDailyPlantCareReminderEmail({
 
 async function sendTransferThankYouAndCareEmail({
   orderId,
+  maDonHang,
   toEmail,
   customerName,
   customerPhone,
@@ -595,6 +596,7 @@ async function sendTransferThankYouAndCareEmail({
   hasDailySchedule = false,
   startDateFormatted = '',
 }) {
+  const orderCodeDisplay = maDonHang || `#${orderId}`;
   const delivery = calculateEstimatedDelivery(address);
   const rowsHtml = cartItems
     .map(
@@ -632,19 +634,19 @@ async function sendTransferThankYouAndCareEmail({
       </div>`
     : '';
 
-  const subject = `[Aether Plant Shop] Cảm ơn bạn đã thanh toán đơn hàng #${orderId} & Hướng dẫn chăm sóc cây`;
+  const subject = `[Aether Plant Shop] Cảm ơn bạn đã thanh toán đơn hàng ${orderCodeDisplay} & Hướng dẫn chăm sóc cây`;
   const html = `
   <div style="font-family:'Segoe UI',Arial,sans-serif; background:#f5f7f2; padding:24px; color:#1f2937;">
     <div style="max-width:620px; margin:0 auto; background:#ffffff; border-radius:16px; overflow:hidden; border:1px solid #dde4de;">
       <div style="background:#1B4332; padding:24px 28px; color:#ffffff;">
         <h1 style="margin:0; font-size:21px;">Aether Plant Shop</h1>
-        <p style="margin:6px 0 0; font-size:14px; color:#c1ecd4;">Cảm ơn bạn! Thanh toán đơn hàng #${orderId} thành công</p>
+        <p style="margin:6px 0 0; font-size:14px; color:#c1ecd4;">Cảm ơn bạn! Thanh toán đơn hàng ${escapeHtml(orderCodeDisplay)} thành công</p>
       </div>
 
       <div style="padding:24px 28px;">
         <p style="margin:0 0 14px; font-size:15px;">Xin chào <strong>${escapeHtml(customerName || 'Quý khách')}</strong>,</p>
         <p style="margin:0 0 18px; font-size:14px; line-height:1.6; color:#374151;">
-          <strong>Aether Plant Shop xin chân thành cảm ơn bạn</strong> đã chuyển khoản thanh toán thành công cho đơn hàng <strong>#${orderId}</strong>! Chúng tôi đã xác nhận giao dịch và đang tuyển chọn, đóng gói cây cẩn thận nhất để gửi đến bạn.
+          <strong>Aether Plant Shop xin chân thành cảm ơn bạn</strong> đã chuyển khoản thanh toán thành công cho đơn hàng <strong>${escapeHtml(orderCodeDisplay)}</strong>! Chúng tôi đã xác nhận giao dịch và đang tuyển chọn, đóng gói cây cẩn thận nhất để gửi đến bạn.
         </p>
 
         <div style="background:#ebf3ec; border-left:4px solid #1B4332; border-radius:8px; padding:14px 16px; margin-bottom:20px;">
