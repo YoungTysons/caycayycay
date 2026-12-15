@@ -5,6 +5,8 @@ function withPoolParams(rawUrl) {
   const poolLimit = Math.max(parseInt(process.env.DB_POOL_LIMIT || '30', 10) || 30, 5)
   const sep = rawUrl.includes('?') ? '&' : '?'
   const extra = []
+  const needsSsl = process.env.DB_SSL === 'true' || /tidbcloud\.com/i.test(rawUrl)
+  if (needsSsl && !/[?&]sslaccept=/i.test(rawUrl)) extra.push('sslaccept=strict')
   if (!/[?&]connection_limit=/i.test(rawUrl)) extra.push(`connection_limit=${poolLimit}`)
   if (!/[?&]pool_timeout=/i.test(rawUrl)) extra.push('pool_timeout=20')
   return extra.length ? `${rawUrl}${sep}${extra.join('&')}` : rawUrl
