@@ -1,4 +1,5 @@
 const express = require('express')
+const path = require('path')
 const http = require('http')
 const cors = require('cors')
 const helmet = require('helmet')
@@ -147,6 +148,7 @@ app.use('/api/don-hang/checkout', actionLimiter)
 app.post('/api/contact', actionLimiter)
 
 // ─── Routes ───
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')))
 app.use('/api/auth',          require('./routes/auth'))
 app.use('/api/san-pham',      require('./routes/sanPham'))
 app.use('/api/danh-muc',      require('./routes/danhMuc'))

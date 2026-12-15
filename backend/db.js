@@ -81,6 +81,20 @@ async function query(sqlString, params = {}) {
     return { recordset: normalized, rowsAffected: [normalized.length], insertId: null }
   }
 
+  if (trimmed.startsWith('INSERT')) {
+    const { affected, insertId } = await prisma.$transaction(async (tx) => {
+      const count = await tx.$executeRawUnsafe(preparedSql, ...values)
+      const rows = await tx.$queryRawUnsafe('SELECT LAST_INSERT_ID() AS id')
+      const rawId = rows?.[0]?.id
+      const parsedId = rawId !== undefined && rawId !== null ? Number(rawId) : null
+      return {
+        affected: Number(count) || 0,
+        insertId: Number.isFinite(parsedId) && parsedId > 0 ? parsedId : null,
+      }
+    })
+    return { recordset: [], rowsAffected: [affected], insertId }
+  }
+
   const affected = await prisma.$executeRawUnsafe(preparedSql, ...values)
   return { recordset: [], rowsAffected: [Number(affected) || 0], insertId: null }
 }

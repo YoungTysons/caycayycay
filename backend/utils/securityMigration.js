@@ -140,11 +140,14 @@ async function ensureSecuritySchema() {
         id_nguoi_gui INT NULL,
         ten_nguoi_gui VARCHAR(255) NULL,
         noi_dung TEXT NOT NULL,
+        hinh_anh VARCHAR(500) NULL,
         da_doc TINYINT(1) NOT NULL DEFAULT 0,
         ngay_tao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_cskh_msg_conv (id_cuoc_tro_chuyen, id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `)
+
+    await ensureColumn('TinNhanCSKH', 'hinh_anh', 'VARCHAR(500) NULL')
 
     // Khởi tạo ngay_doi_mat_khau cho các tài khoản cũ nếu đang NULL
     await query(`

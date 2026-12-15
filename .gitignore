@@ -12,3 +12,4 @@ database2
 *.bak
 backups/
 backend/.env
+backend/uploads/

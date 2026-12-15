@@ -1,6 +1,9 @@
 const express = require('express')
 const router = express.Router()
 const crypto = require('crypto')
+const fs = require('fs')
+const path = require('path')
+const multer = require('multer')
 const jwt = require('jsonwebtoken')
 const { query } = require('../db')
 const {
@@ -19,6 +22,55 @@ const {
 
 const GUEST_KEY_REGEX = /^[a-zA-Z0-9_-]{16,64}$/
 const MAX_MSG_LENGTH = 2000
+const CHAT_UPLOAD_DIR = path.join(__dirname, '..', 'uploads', 'support-chat')
+const ALLOWED_IMAGE_MIME = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+])
+const MIME_TO_EXT = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+
+fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true })
+
+const chatUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, CHAT_UPLOAD_DIR),
+    filename: (_req, file, cb) => {
+      const ext = MIME_TO_EXT[file.mimetype] || '.jpg'
+      const rand = crypto.randomBytes(8).toString('hex')
+      cb(null, `chat_${Date.now()}_${rand}${ext}`)
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!ALLOWED_IMAGE_MIME.has(file.mimetype)) {
+      return cb(new Error('Chỉ hỗ trợ ảnh JPG, PNG, WEBP hoặc GIF (tối đa 5MB)!'))
+    }
+    cb(null, true)
+  },
+})
+
+function handleOptionalImageUpload(req, res, next) {
+  const ct = String(req.headers['content-type'] || '')
+  if (!ct.includes('multipart/form-data')) {
+    return next()
+  }
+  chatUpload.single('image')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ success: false, message: 'Ảnh quá lớn (tối đa 5MB)!' })
+      }
+      return res.status(400).json({ success: false, message: err.message || 'Ảnh tải lên không hợp lệ!' })
+    }
+    next()
+  })
+}
 
 function isAdminUser(user) {
   return Boolean(user && ADMIN_ROLES.includes(user.vai_tro))
@@ -88,7 +140,7 @@ router.get('/my', async (req, res) => {
 
     const conv = convRes.recordset[0]
     const msgRes = await query(
-      `SELECT id, id_cuoc_tro_chuyen, nguoi_gui, ten_nguoi_gui, noi_dung, da_doc, ngay_tao
+      `SELECT id, id_cuoc_tro_chuyen, nguoi_gui, ten_nguoi_gui, noi_dung, hinh_anh, da_doc, ngay_tao
        FROM TinNhanCSKH
        WHERE id_cuoc_tro_chuyen = @cid
        ORDER BY id ASC`,
@@ -119,19 +171,23 @@ router.get('/my', async (req, res) => {
 // ─────────────────────────────────────────────────
 // [CUSTOMER] POST /api/support-chat/my/send - Khách gửi tin nhắn tới CSKH / Admin
 // ─────────────────────────────────────────────────
-router.post('/my/send', async (req, res) => {
-  const rawText = req.body?.noi_dung
-  if (typeof rawText !== 'string' || !rawText.trim()) {
-    return res.status(400).json({ success: false, message: 'Vui lòng nhập nội dung tin nhắn!' })
+router.post('/my/send', handleOptionalImageUpload, async (req, res) => {
+  const rawText = typeof req.body?.noi_dung === 'string' ? req.body.noi_dung : ''
+  const noiDung = rawText.trim()
+  const imageUrl = req.file ? `/uploads/support-chat/${req.file.filename}` : null
+
+  if (!noiDung && !imageUrl) {
+    return res.status(400).json({ success: false, message: 'Vui lòng nhập nội dung hoặc chọn hình ảnh!' })
   }
 
-  const noiDung = rawText.trim()
   if (noiDung.length > MAX_MSG_LENGTH) {
     return res.status(400).json({
       success: false,
       message: `Tin nhắn quá dài (tối đa ${MAX_MSG_LENGTH} ký tự).`,
     })
   }
+
+  const lastPreview = noiDung || '[Hình ảnh]'
 
   try {
     let identity = await resolveCustomerIdentity(req)
@@ -169,7 +225,7 @@ router.post('/my/send', async (req, res) => {
           uid: identity.userId,
           ten: identity.tenKhach,
           email: identity.emailKhach,
-          lastMsg: noiDung,
+          lastMsg: lastPreview,
         }
       )
       convId = insConv.insertId
@@ -188,19 +244,20 @@ router.post('/my/send', async (req, res) => {
           cid: convId,
           ten: identity.tenKhach,
           email: identity.emailKhach || '',
-          lastMsg: noiDung,
+          lastMsg: lastPreview,
         }
       )
     }
 
     const insMsg = await query(
-      `INSERT INTO TinNhanCSKH (id_cuoc_tro_chuyen, nguoi_gui, id_nguoi_gui, ten_nguoi_gui, noi_dung, da_doc, ngay_tao)
-       VALUES (@cid, 'customer', @uid, @senderName, @noiDung, 0, UTC_TIMESTAMP())`,
+      `INSERT INTO TinNhanCSKH (id_cuoc_tro_chuyen, nguoi_gui, id_nguoi_gui, ten_nguoi_gui, noi_dung, hinh_anh, da_doc, ngay_tao)
+       VALUES (@cid, 'customer', @uid, @senderName, @noiDung, @hinhAnh, 0, UTC_TIMESTAMP())`,
       {
         cid: convId,
         uid: identity.userId,
         senderName: identity.tenKhach,
         noiDung,
+        hinhAnh: imageUrl,
       }
     )
 
@@ -308,7 +365,7 @@ router.get('/admin/conversations/:id/messages', verifyToken, requireSupportAcces
     }
 
     const msgRes = await query(
-      `SELECT id, id_cuoc_tro_chuyen, nguoi_gui, id_nguoi_gui, ten_nguoi_gui, noi_dung, da_doc, ngay_tao
+      `SELECT id, id_cuoc_tro_chuyen, nguoi_gui, id_nguoi_gui, ten_nguoi_gui, noi_dung, hinh_anh, da_doc, ngay_tao
        FROM TinNhanCSKH
        WHERE id_cuoc_tro_chuyen = @cid
        ORDER BY id ASC`,
@@ -341,24 +398,28 @@ router.get('/admin/conversations/:id/messages', verifyToken, requireSupportAcces
 // - Chỉ người đang phụ trách (hoặc Admin) mới được trả lời;
 //   nếu chưa ai nhận (id_cskh IS NULL) -> khóa quyền phụ trách cho người trả lời.
 // ─────────────────────────────────────────────────
-router.post('/admin/conversations/:id/send', verifyToken, requireSupportAccess, async (req, res) => {
+router.post('/admin/conversations/:id/send', verifyToken, requireSupportAccess, handleOptionalImageUpload, async (req, res) => {
   const cid = parseInt(req.params.id, 10)
   if (!Number.isInteger(cid) || cid <= 0) {
     return res.status(400).json({ success: false, message: 'ID hội thoại không hợp lệ!' })
   }
 
-  const rawText = req.body?.noi_dung
-  if (typeof rawText !== 'string' || !rawText.trim()) {
-    return res.status(400).json({ success: false, message: 'Vui lòng nhập nội dung tin nhắn!' })
+  const rawText = typeof req.body?.noi_dung === 'string' ? req.body.noi_dung : ''
+  const noiDung = rawText.trim()
+  const imageUrl = req.file ? `/uploads/support-chat/${req.file.filename}` : null
+
+  if (!noiDung && !imageUrl) {
+    return res.status(400).json({ success: false, message: 'Vui lòng nhập nội dung hoặc chọn hình ảnh!' })
   }
 
-  const noiDung = rawText.trim()
   if (noiDung.length > MAX_MSG_LENGTH) {
     return res.status(400).json({
       success: false,
       message: `Tin nhắn quá dài (tối đa ${MAX_MSG_LENGTH} ký tự).`,
     })
   }
+
+  const lastPreview = noiDung || '[Hình ảnh]'
 
   try {
     let convRes = await query(`SELECT * FROM CuocTroChuyenCSKH WHERE id = @cid`, { cid })
@@ -394,13 +455,14 @@ router.post('/admin/conversations/:id/send', verifyToken, requireSupportAccess, 
     }
 
     const insMsg = await query(
-      `INSERT INTO TinNhanCSKH (id_cuoc_tro_chuyen, nguoi_gui, id_nguoi_gui, ten_nguoi_gui, noi_dung, da_doc, ngay_tao)
-       VALUES (@cid, 'admin', @uid, @senderName, @noiDung, 0, UTC_TIMESTAMP())`,
+      `INSERT INTO TinNhanCSKH (id_cuoc_tro_chuyen, nguoi_gui, id_nguoi_gui, ten_nguoi_gui, noi_dung, hinh_anh, da_doc, ngay_tao)
+       VALUES (@cid, 'admin', @uid, @senderName, @noiDung, @hinhAnh, 0, UTC_TIMESTAMP())`,
       {
         cid,
         uid: req.user.id,
         senderName: staffName,
         noiDung,
+        hinhAnh: imageUrl,
       }
     )
 
@@ -416,7 +478,7 @@ router.post('/admin/conversations/:id/send', verifyToken, requireSupportAccess, 
            chua_doc_khach = chua_doc_khach + 1,
            ngay_cap_nhat = UTC_TIMESTAMP()
        WHERE id = @cid`,
-      { cid, lastMsg: noiDung }
+      { cid, lastMsg: lastPreview }
     )
 
     const [updatedConvRes, msgAfter] = await Promise.all([

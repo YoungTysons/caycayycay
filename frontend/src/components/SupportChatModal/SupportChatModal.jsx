@@ -6,6 +6,19 @@ import { useAuth } from '../../context/AuthContext'
 import Icon from '../Icon/Icon'
 
 const GUEST_KEY_STORAGE = 'aether_support_guest_key'
+const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024
+const ALLOWED_CHAT_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+])
+
+function resolveChatImageUrl(rawUrl) {
+  if (!rawUrl) return ''
+  if (/^https?:\/\//i.test(rawUrl)) return rawUrl
+  return `${API_ORIGIN}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`
+}
 
 function parseUtcDate(value) {
   if (!value) return null
@@ -40,6 +53,7 @@ export default function SupportChatModal() {
   const [guestName, setGuestName] = useState('')
   const [guestEmail, setGuestEmail] = useState('')
   const [inputText, setInputText] = useState('')
+  const [selectedImage, setSelectedImage] = useState(null)
   const [sending, setSending] = useState(false)
   const [socketConnected, setSocketConnected] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -47,6 +61,39 @@ export default function SupportChatModal() {
   const messagesEndRef = useRef(null)
   const prevMsgCountRef = useRef(0)
   const socketRef = useRef(null)
+  const fileInputRef = useRef(null)
+
+  const clearSelectedImage = useCallback(() => {
+    setSelectedImage((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
+      return null
+    })
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }, [])
+
+  const attachImageFile = useCallback((file) => {
+    if (!file) return
+    if (!ALLOWED_CHAT_IMAGE_TYPES.has(file.type)) {
+      setErrorMsg('Chỉ hỗ trợ ảnh JPG, PNG, WEBP hoặc GIF!')
+      return
+    }
+    if (file.size > MAX_CHAT_IMAGE_BYTES) {
+      setErrorMsg('Kích thước ảnh tối đa là 5MB!')
+      return
+    }
+    setErrorMsg('')
+    const previewUrl = URL.createObjectURL(file)
+    setSelectedImage((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
+      return { file, previewUrl }
+    })
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (selectedImage?.previewUrl) URL.revokeObjectURL(selectedImage.previewUrl)
+    }
+  }, [selectedImage])
 
   const buildHeaders = useCallback(
     (includeJson = false) => {
@@ -143,21 +190,39 @@ export default function SupportChatModal() {
   const handleSend = async (e) => {
     e?.preventDefault()
     const trimmed = inputText.trim()
-    if (!trimmed || sending) return
+    if ((!trimmed && !selectedImage?.file) || sending) return
 
     setSending(true)
     setErrorMsg('')
     try {
-      const res = await fetch(`${API_ORIGIN}/api/support-chat/my/send`, {
-        method: 'POST',
-        headers: buildHeaders(true),
-        body: JSON.stringify({
-          noi_dung: trimmed,
-          guestKey: guestKey || undefined,
-          ten_khach: isAuthenticated ? currentUser?.ho_ten : guestName.trim() || undefined,
-          email_khach: isAuthenticated ? currentUser?.email : guestEmail.trim() || undefined,
-        }),
-      })
+      let res
+      if (selectedImage?.file) {
+        const formData = new FormData()
+        formData.append('image', selectedImage.file)
+        if (trimmed) formData.append('noi_dung', trimmed)
+        if (guestKey) formData.append('guestKey', guestKey)
+        const tenKhach = isAuthenticated ? currentUser?.ho_ten : guestName.trim()
+        const emailKhach = isAuthenticated ? currentUser?.email : guestEmail.trim()
+        if (tenKhach) formData.append('ten_khach', tenKhach)
+        if (emailKhach) formData.append('email_khach', emailKhach)
+
+        res = await fetch(`${API_ORIGIN}/api/support-chat/my/send`, {
+          method: 'POST',
+          headers: buildHeaders(false),
+          body: formData,
+        })
+      } else {
+        res = await fetch(`${API_ORIGIN}/api/support-chat/my/send`, {
+          method: 'POST',
+          headers: buildHeaders(true),
+          body: JSON.stringify({
+            noi_dung: trimmed,
+            guestKey: guestKey || undefined,
+            ten_khach: isAuthenticated ? currentUser?.ho_ten : guestName.trim() || undefined,
+            email_khach: isAuthenticated ? currentUser?.email : guestEmail.trim() || undefined,
+          }),
+        })
+      }
       const data = await res.json()
       if (!res.ok || !data?.success) {
         setErrorMsg(data?.message || 'Không thể gửi tin nhắn, vui lòng thử lại.')
@@ -175,6 +240,7 @@ export default function SupportChatModal() {
       }
 
       setInputText('')
+      clearSelectedImage()
       if (data.message) {
         setMessages((prev) =>
           prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
@@ -293,6 +359,22 @@ export default function SupportChatModal() {
                             : 'bg-white text-[#1F2937] border border-[#DDE4DE] rounded-bl-sm'
                         }`}
                       >
+                        {msg.hinh_anh && (
+                          <a
+                            href={resolveChatImageUrl(msg.hinh_anh)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block"
+                          >
+                            <img
+                              src={resolveChatImageUrl(msg.hinh_anh)}
+                              alt="Hình ảnh đính kèm"
+                              className={`max-w-[220px] max-h-[220px] rounded-xl object-cover border border-black/10 ${
+                                msg.noi_dung ? 'mb-2' : ''
+                              }`}
+                            />
+                          </a>
+                        )}
                         {msg.noi_dung}
                       </div>
                     </div>
@@ -308,15 +390,66 @@ export default function SupportChatModal() {
               </div>
             )}
 
+            {selectedImage?.previewUrl && (
+              <div className="px-4 py-2.5 bg-[#FAF9F6] border-t border-[#DDE4DE] flex items-center gap-3">
+                <div className="relative inline-block">
+                  <img
+                    src={selectedImage.previewUrl}
+                    alt="Xem trước ảnh gửi"
+                    className="w-16 h-16 rounded-xl object-cover border border-[#DDE4DE]"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearSelectedImage}
+                    aria-label="Xóa ảnh đã chọn"
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#1F2937] text-white text-xs flex items-center justify-center hover:bg-[#97472E] cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+                <span className="text-xs text-[#4B5563] truncate">
+                  {selectedImage.file?.name || 'Ảnh đính kèm'}
+                </span>
+              </div>
+            )}
+
             {/* Form gửi tin nhắn */}
             <form
               onSubmit={handleSend}
               className="p-3.5 bg-white border-t border-[#DDE4DE] flex items-end gap-2"
             >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+                onChange={(e) => attachImageFile(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={sending}
+                title="Gửi hình ảnh (tối đa 5MB)"
+                aria-label="Chọn hình ảnh để gửi"
+                className="h-10 w-10 rounded-xl border border-[#DDE4DE] bg-[#FAF9F6] hover:bg-[#EBF3EC] text-[#1B4332] flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <Icon name="image" className="text-[20px]" />
+              </button>
               <textarea
                 rows={2}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
+                onPaste={(e) => {
+                  const items = Array.from(e.clipboardData?.items || [])
+                  const imgItem = items.find((item) => item.type.startsWith('image/'))
+                  if (imgItem) {
+                    const file = imgItem.getAsFile()
+                    if (file) {
+                      e.preventDefault()
+                      attachImageFile(file)
+                    }
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
@@ -328,7 +461,7 @@ export default function SupportChatModal() {
               />
               <button
                 type="submit"
-                disabled={sending || !inputText.trim()}
+                disabled={sending || (!inputText.trim() && !selectedImage?.file)}
                 className="h-10 px-4 rounded-xl bg-[#1B4332] hover:bg-[#116C4A] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
               >
                 <Icon name="send" className="text-[18px]" />

@@ -10,6 +10,8 @@ import {
   FiMail,
   FiArrowLeft,
   FiWifi,
+  FiImage,
+  FiX,
 } from 'react-icons/fi'
 import { API_ORIGIN } from '../../config'
 import { useAuth } from '../../context/AuthContext'
@@ -19,6 +21,20 @@ const QUICK_REPLIES = [
   'Dạ bạn cho shop xin mã đơn hàng hoặc số điện thoại để kiểm tra ngay nhé.',
   'Cảm ơn bạn đã nhắn tin, shop đã ghi nhận và đang xử lý cho bạn ạ.',
 ]
+
+const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024
+const ALLOWED_CHAT_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+])
+
+function resolveChatImageUrl(rawUrl) {
+  if (!rawUrl) return ''
+  if (/^https?:\/\//i.test(rawUrl)) return rawUrl
+  return `${API_ORIGIN}${rawUrl.startsWith('/') ? '' : '/'}${rawUrl}`
+}
 
 function parseUtcDate(value) {
   if (!value) return null
@@ -70,6 +86,7 @@ export default function ChatManager() {
   const [messages, setMessages] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
   const [replyText, setReplyText] = useState('')
+  const [selectedImage, setSelectedImage] = useState(null)
   const [initialLoaded, setInitialLoaded] = useState(false)
   const [loadingMsgs, setLoadingMsgs] = useState(false)
   const [sending, setSending] = useState(false)
@@ -81,6 +98,39 @@ export default function ChatManager() {
   const prevMsgCountRef = useRef(0)
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
+  const fileInputRef = useRef(null)
+
+  const clearSelectedImage = useCallback(() => {
+    setSelectedImage((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
+      return null
+    })
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }, [])
+
+  const attachImageFile = useCallback((file) => {
+    if (!file) return
+    if (!ALLOWED_CHAT_IMAGE_TYPES.has(file.type)) {
+      setErrorMsg('Chỉ hỗ trợ ảnh JPG, PNG, WEBP hoặc GIF!')
+      return
+    }
+    if (file.size > MAX_CHAT_IMAGE_BYTES) {
+      setErrorMsg('Kích thước ảnh tối đa là 5MB!')
+      return
+    }
+    setErrorMsg('')
+    const previewUrl = URL.createObjectURL(file)
+    setSelectedImage((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
+      return { file, previewUrl }
+    })
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (selectedImage?.previewUrl) URL.revokeObjectURL(selectedImage.previewUrl)
+    }
+  }, [selectedImage])
 
   const totalUnread = conversations.reduce((sum, c) => sum + Number(c.chua_doc_admin || 0), 0)
 
@@ -257,18 +307,31 @@ export default function ChatManager() {
   const handleSend = async (e) => {
     e?.preventDefault()
     const trimmed = replyText.trim()
-    if (!trimmed || !selectedId || sending) return
+    if ((!trimmed && !selectedImage?.file) || !selectedId || sending) return
 
     setSending(true)
     setErrorMsg('')
     try {
-      const res = await axios.post(
-        `${API_ORIGIN}/api/support-chat/admin/conversations/${selectedId}/send`,
-        { noi_dung: trimmed },
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
+      let res
+      if (selectedImage?.file) {
+        const formData = new FormData()
+        formData.append('image', selectedImage.file)
+        if (trimmed) formData.append('noi_dung', trimmed)
+        res = await axios.post(
+          `${API_ORIGIN}/api/support-chat/admin/conversations/${selectedId}/send`,
+          formData,
+          { headers: { Authorization: `Bearer ${token}` } }
+        )
+      } else {
+        res = await axios.post(
+          `${API_ORIGIN}/api/support-chat/admin/conversations/${selectedId}/send`,
+          { noi_dung: trimmed },
+          { headers: { Authorization: `Bearer ${token}` } }
+        )
+      }
       if (res.data?.success && res.data.message) {
         setReplyText('')
+        clearSelectedImage()
         setMessages((prev) =>
           prev.some((m) => m.id === res.data.message.id) ? prev : [...prev, res.data.message]
         )
@@ -567,6 +630,22 @@ export default function ChatManager() {
                               : 'bg-[#FFFFFF] text-[#1F2937] border border-[#DDE4DE] rounded-bl-sm'
                           }`}
                         >
+                          {msg.hinh_anh && (
+                            <a
+                              href={resolveChatImageUrl(msg.hinh_anh)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block"
+                            >
+                              <img
+                                src={resolveChatImageUrl(msg.hinh_anh)}
+                                alt="Hình ảnh đính kèm"
+                                className={`max-w-[240px] max-h-[240px] rounded-xl object-cover border border-black/10 ${
+                                  msg.noi_dung ? 'mb-2' : ''
+                                }`}
+                              />
+                            </a>
+                          )}
                           {msg.noi_dung}
                         </div>
                       </div>
@@ -591,11 +670,62 @@ export default function ChatManager() {
                   ))}
                 </div>
 
+                {selectedImage?.previewUrl && (
+                  <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#DDE4DE]">
+                    <div className="relative inline-block">
+                      <img
+                        src={selectedImage.previewUrl}
+                        alt="Xem trước ảnh phản hồi"
+                        className="w-16 h-16 rounded-lg object-cover border border-[#DDE4DE]"
+                      />
+                      <button
+                        type="button"
+                        onClick={clearSelectedImage}
+                        aria-label="Xóa ảnh đã chọn"
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#1F2937] text-white flex items-center justify-center hover:bg-[#97472E] cursor-pointer"
+                      >
+                        <FiX size={12} />
+                      </button>
+                    </div>
+                    <span className="text-xs text-[#4B5563] truncate">
+                      {selectedImage.file?.name || 'Ảnh đính kèm'}
+                    </span>
+                  </div>
+                )}
+
                 <form onSubmit={handleSend} className="flex items-end gap-2.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => attachImageFile(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={sending}
+                    title="Gửi hình ảnh (tối đa 5MB)"
+                    aria-label="Chọn hình ảnh để gửi"
+                    className="h-11 w-11 rounded-xl border border-[#DDE4DE] bg-[#FAF9F6] hover:bg-[#EBF3EC] text-[#1B4332] flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <FiImage size={18} />
+                  </button>
                   <textarea
                     rows={2}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
+                    onPaste={(e) => {
+                      const items = Array.from(e.clipboardData?.items || [])
+                      const imgItem = items.find((item) => item.type.startsWith('image/'))
+                      if (imgItem) {
+                        const file = imgItem.getAsFile()
+                        if (file) {
+                          e.preventDefault()
+                          attachImageFile(file)
+                        }
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault()
@@ -607,7 +737,7 @@ export default function ChatManager() {
                   />
                   <button
                     type="submit"
-                    disabled={sending || !replyText.trim()}
+                    disabled={sending || (!replyText.trim() && !selectedImage?.file)}
                     className="h-11 px-5 rounded-xl bg-[#1B4332] hover:bg-[#116C4A] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
                   >
                     <FiSend size={15} />
